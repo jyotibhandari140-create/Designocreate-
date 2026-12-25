@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
-  const basePath = process.env.VITE_BASE_PATH || (process.env.GITHUB_PAGES === 'true' ? '/Designocreate/' : './');
+  const basePath = process.env.VITE_BASE_PATH || (process.env.GITHUB_PAGES === 'true' ? '/Designocreate-/' : './');
   return {
     base: basePath,
     plugins: [
