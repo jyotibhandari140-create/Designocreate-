@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 jobs:
   build-and-release:
@@ -16,22 +17,21 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: '20'
-          cache: 'npm'
+          bun-version: latest
 
       - name: Install Dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Run TypeScript Linter & Tests
         run: |
-          npm run lint
-          npx --yes tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts
+          bun run lint
+          bun x tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts
 
       - name: Build Web PWA Application
-        run: npm run build
+        run: bun run build
 
       - name: Generate Update Metadata
         run: |
@@ -46,7 +46,7 @@ jobs:
           }" > dist-release/update.json
 
       - name: Create GitHub Release and Upload Assets
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           files: |
             dist-release/update.json
