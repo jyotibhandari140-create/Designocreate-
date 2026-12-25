@@ -1,0 +1,6 @@
+{
+  "name": "Designocreate",
+  "description": "Free, open-source 2.5D motion graphics editor with layers, depth camera, keyframes, offline PWA storage, and local 720p 30 FPS export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

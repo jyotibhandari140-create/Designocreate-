@@ -1,0 +1,57 @@
+name: Release & Automated Updates
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Run TypeScript Linter & Tests
+        run: |
+          npm run lint
+          npx --yes tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts
+
+      - name: Build Web PWA Application
+        run: npm run build
+
+      - name: Generate Update Metadata
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          mkdir -p dist-release
+          echo "{
+            \"version\": \"$VERSION\",
+            \"tagName\": \"${{ github.ref_name }}\",
+            \"publishedAt\": \"$(date -u +"%Y-%m-%dT%H:%M:%SZ")\",
+            \"releaseNotes\": \"Automated Designocreate release $VERSION\",
+            \"downloadUrl\": \"https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}\"
+          }" > dist-release/update.json
+
+      - name: Create GitHub Release and Upload Assets
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            dist-release/update.json
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
