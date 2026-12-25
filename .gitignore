@@ -16,4 +16,5 @@ android-app/android/
 release-apk/
 *.keystore
 *.jks
+.playwright-cli/
 
