@@ -13,7 +13,7 @@ asar: true
 publish:
   provider: github
   owner: jyotibhandari140-create
-  repo: Designocreate
+  repo: Designocreate-
 win:
   icon: build/icon.png
   target:
