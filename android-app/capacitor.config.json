@@ -1,0 +1,9 @@
+{
+  "appId": "com.designocreate.app",
+  "appName": "Designocreate",
+  "webDir": "web-dist",
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#090D16"
+  }
+}

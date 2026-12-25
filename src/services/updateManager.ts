@@ -1,3 +1,18 @@
+export interface ReleaseAsset {
+  name: string;
+  url: string;
+  sizeBytes: number;
+  formattedSize: string;
+  contentType?: string;
+}
+
+export interface PlatformAssets {
+  windows?: ReleaseAsset;
+  macos?: ReleaseAsset;
+  linux?: ReleaseAsset;
+  android?: ReleaseAsset;
+}
+
 export interface ReleaseInfo {
   version: string;
   tagName: string;
@@ -5,6 +20,8 @@ export interface ReleaseInfo {
   publishedAt: string;
   body: string;
   htmlUrl: string;
+  hasPublishedRelease: boolean;
+  assets: PlatformAssets;
   windowsInstallerUrl?: string;
   macosInstallerUrl?: string;
   linuxInstallerUrl?: string;
@@ -12,7 +29,10 @@ export interface ReleaseInfo {
 }
 
 export const CURRENT_VERSION = '1.0.0';
-export const GITHUB_REPO = 'designocreate/designocreate';
+export const GITHUB_REPO = 'jyotibhandari140-create/Designocreate';
+export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+
+const METADATA_EXTENSIONS = ['.json', '.yml', '.yaml', '.blockmap', '.sig', '.sha256', '.sha512', '.txt', '.md'];
 
 export function parseSemver(v: string): [number, number, number] {
   const clean = v.replace(/^v/, '').trim();
@@ -28,7 +48,124 @@ export function compareVersions(v1: string, v2: string): number {
   return c1 - c2;
 }
 
-export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'Unknown size';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return unitIndex === 0 ? `${Math.round(value)} ${units[unitIndex]}` : `${value.toFixed(1)} ${units[unitIndex]}`;
+}
+
+function isSafeGitHubDownloadUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com';
+  } catch {
+    return false;
+  }
+}
+
+export interface RawGitHubAsset {
+  name?: unknown;
+  browser_download_url?: unknown;
+  size?: unknown;
+  content_type?: unknown;
+}
+
+export function classifyReleaseAssets(rawAssets: unknown): PlatformAssets {
+  if (!Array.isArray(rawAssets)) return {};
+  const result: PlatformAssets = {};
+
+  for (const item of rawAssets as RawGitHubAsset[]) {
+    if (!item || typeof item !== 'object') continue;
+    const rawName = typeof item.name === 'string' ? item.name.trim() : '';
+    const lower = rawName.toLowerCase();
+    const url = typeof item.browser_download_url === 'string' ? item.browser_download_url.trim() : '';
+    const sizeBytes = typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : 0;
+    const contentType = typeof item.content_type === 'string' ? item.content_type : undefined;
+
+    if (!rawName || !url || !isSafeGitHubDownloadUrl(url)) continue;
+    if (METADATA_EXTENSIONS.some((ext) => lower.endsWith(ext))) continue;
+
+    const asset: ReleaseAsset = {
+      name: rawName,
+      url,
+      sizeBytes,
+      formattedSize: formatBytes(sizeBytes),
+      contentType,
+    };
+
+    if (lower.endsWith('.exe') || lower.endsWith('.msi')) {
+      // Prefer .exe NSIS installer if both exist, otherwise take first match.
+      if (!result.windows || (lower.endsWith('.exe') && !result.windows.name.toLowerCase().endsWith('.exe'))) {
+        result.windows = asset;
+      }
+    } else if (lower.endsWith('.dmg')) {
+      if (!result.macos) {
+        result.macos = asset;
+      }
+    } else if (lower.endsWith('.appimage') || lower.endsWith('.deb')) {
+      // Prefer .AppImage over .deb if both exist.
+      if (!result.linux || (lower.endsWith('.appimage') && !result.linux.name.toLowerCase().endsWith('.appimage'))) {
+        result.linux = asset;
+      }
+    } else if (lower.endsWith('.apk')) {
+      // Prefer release APK over debug APK if both exist.
+      const isDebug = lower.includes('debug');
+      const existingIsDebug = result.android?.name.toLowerCase().includes('debug') ?? true;
+      if (!result.android || (!isDebug && existingIsDebug)) {
+        result.android = asset;
+      }
+    }
+  }
+
+  return result;
+}
+
+export function buildEmptyReleaseInfo(reason: string): ReleaseInfo {
+  return {
+    version: CURRENT_VERSION,
+    tagName: `v${CURRENT_VERSION}`,
+    name: `Designocreate v${CURRENT_VERSION}`,
+    publishedAt: '',
+    body: reason,
+    htmlUrl: GITHUB_RELEASES_URL,
+    hasPublishedRelease: false,
+    assets: {},
+  };
+}
+
+export function parseGitHubReleasePayload(data: Record<string, unknown>): ReleaseInfo {
+  const assets = classifyReleaseAssets(data.assets);
+  const tagName = typeof data.tag_name === 'string' && data.tag_name.trim()
+    ? data.tag_name.trim()
+    : `v${CURRENT_VERSION}`;
+  const version = tagName.replace(/^v/, '');
+  const htmlUrl = typeof data.html_url === 'string' && isSafeGitHubDownloadUrl(data.html_url)
+    ? data.html_url
+    : GITHUB_RELEASES_URL;
+
+  return {
+    version,
+    tagName,
+    name: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : `Release ${tagName}`,
+    publishedAt: typeof data.published_at === 'string' ? data.published_at : '',
+    body: typeof data.body === 'string' && data.body.trim() ? data.body : 'No release notes provided.',
+    htmlUrl,
+    hasPublishedRelease: true,
+    assets,
+    windowsInstallerUrl: assets.windows?.url,
+    macosInstallerUrl: assets.macos?.url,
+    linuxInstallerUrl: assets.linux?.url,
+    androidApkUrl: assets.android?.url,
+  };
+}
+
+export async function fetchLatestRelease(): Promise<ReleaseInfo> {
   try {
     const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
       headers: {
@@ -36,58 +173,19 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       },
     });
     if (!res.ok) {
-      return {
-        version: CURRENT_VERSION,
-        tagName: `v${CURRENT_VERSION}`,
-        name: `Designocreate v${CURRENT_VERSION} (Stable)`,
-        publishedAt: new Date().toISOString(),
-        body: 'Current stable release with professional timeline, 4K 60 FPS export, and keyboard shortcuts system.',
-        htmlUrl: `https://github.com/${GITHUB_REPO}`,
-      };
+      return buildEmptyReleaseInfo(
+        res.status === 404
+          ? 'No published release is available on GitHub yet. Use the web app or installable PWA right now.'
+          : 'Unable to check GitHub Releases right now.'
+      );
     }
     const data = await res.json();
-    const assets = Array.isArray(data.assets) ? data.assets : [];
-    
-    let windowsInstallerUrl: string | undefined;
-    let macosInstallerUrl: string | undefined;
-    let linuxInstallerUrl: string | undefined;
-    let androidApkUrl: string | undefined;
-
-    for (const asset of assets) {
-      const name = String(asset.name || '').toLowerCase();
-      const url = String(asset.browser_download_url || '');
-      if (name.endsWith('.exe') || name.includes('setup') || name.includes('win')) {
-        windowsInstallerUrl = url;
-      } else if (name.endsWith('.dmg') || name.includes('mac')) {
-        macosInstallerUrl = url;
-      } else if (name.endsWith('.appimage') || name.endsWith('.deb') || name.includes('linux')) {
-        linuxInstallerUrl = url;
-      } else if (name.endsWith('.apk') || name.includes('android')) {
-        androidApkUrl = url;
-      }
+    if (!data || typeof data !== 'object') {
+      return buildEmptyReleaseInfo('No release metadata returned by GitHub.');
     }
-
-    return {
-      version: String(data.tag_name || CURRENT_VERSION).replace(/^v/, ''),
-      tagName: String(data.tag_name || `v${CURRENT_VERSION}`),
-      name: String(data.name || `Release ${data.tag_name}`),
-      publishedAt: String(data.published_at || new Date().toISOString()),
-      body: String(data.body || 'No release notes provided.'),
-      htmlUrl: String(data.html_url || `https://github.com/${GITHUB_REPO}`),
-      windowsInstallerUrl,
-      macosInstallerUrl,
-      linuxInstallerUrl,
-      androidApkUrl,
-    };
+    return parseGitHubReleasePayload(data as Record<string, unknown>);
   } catch {
-    return {
-      version: CURRENT_VERSION,
-      tagName: `v${CURRENT_VERSION}`,
-      name: `Designocreate v${CURRENT_VERSION}`,
-      publishedAt: new Date().toISOString(),
-      body: 'Offline or connection limited. Running latest local version.',
-      htmlUrl: `https://github.com/${GITHUB_REPO}`,
-    };
+    return buildEmptyReleaseInfo('Offline or unable to reach GitHub Releases. The web app remains available locally.');
   }
 }
 
@@ -99,27 +197,13 @@ export async function fetchReleaseHistory(): Promise<ReleaseInfo[]> {
       },
     });
     if (!res.ok) {
-      return [
-        {
-          version: CURRENT_VERSION,
-          tagName: `v${CURRENT_VERSION}`,
-          name: `Designocreate v${CURRENT_VERSION}`,
-          publishedAt: new Date().toISOString(),
-          body: 'Initial professional motion graphics release with 4K 60 FPS export and global undo/redo.',
-          htmlUrl: `https://github.com/${GITHUB_REPO}`,
-        },
-      ];
+      return [];
     }
     const data = await res.json();
     if (!Array.isArray(data)) return [];
-    return data.map((rel: any) => ({
-      version: String(rel.tag_name || CURRENT_VERSION).replace(/^v/, ''),
-      tagName: String(rel.tag_name || ''),
-      name: String(rel.name || rel.tag_name || ''),
-      publishedAt: String(rel.published_at || ''),
-      body: String(rel.body || ''),
-      htmlUrl: String(rel.html_url || ''),
-    }));
+    return data
+      .filter((rel): rel is Record<string, unknown> => Boolean(rel && typeof rel === 'object'))
+      .map((rel) => parseGitHubReleasePayload(rel));
   } catch {
     return [];
   }

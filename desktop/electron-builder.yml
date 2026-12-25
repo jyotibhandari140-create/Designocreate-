@@ -1,0 +1,46 @@
+appId: com.designocreate.app
+productName: Designocreate
+copyright: Copyright © 2026 Designocreate
+directories:
+  output: release
+  buildResources: build
+files:
+  - main.cjs
+  - preload.cjs
+  - web-dist/**/*
+  - package.json
+asar: true
+publish:
+  provider: github
+  owner: jyotibhandari140-create
+  repo: Designocreate
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Designocreate-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  icon: build/icon.png
+  category: public.app-category.video
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  artifactName: Designocreate-${version}-${arch}.dmg
+linux:
+  icon: build/icon.png
+  category: AudioVideo
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: Designocreate-${version}.AppImage

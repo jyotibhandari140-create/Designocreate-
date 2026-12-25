@@ -1,0 +1,21 @@
+{
+  "name": "designocreate-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Electron desktop packaging for Designocreate (Windows .exe, macOS .dmg, Linux .AppImage)",
+  "main": "main.cjs",
+  "scripts": {
+    "prepare-web": "node prepare-web.mjs",
+    "start": "node prepare-web.mjs && electron .",
+    "build:win": "node prepare-web.mjs && electron-builder --win nsis --x64 --config electron-builder.yml --publish never",
+    "build:mac": "node prepare-web.mjs && electron-builder --mac dmg --x64 --arm64 --config electron-builder.yml --publish never",
+    "build:linux": "node prepare-web.mjs && electron-builder --linux AppImage --x64 --config electron-builder.yml --publish never"
+  },
+  "trustedDependencies": [
+    "electron"
+  ],
+  "devDependencies": {
+    "electron": "^35.2.1",
+    "electron-builder": "^26.0.12"
+  }
+}

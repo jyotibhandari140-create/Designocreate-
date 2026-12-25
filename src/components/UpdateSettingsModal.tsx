@@ -232,7 +232,11 @@ export const UpdateSettingsModal: React.FC<UpdateSettingsModalProps> = ({ onClos
               </div>
 
               {/* Platform Installers & Downloads */}
-              {latestRelease && (
+              {latestRelease &&
+                (latestRelease.windowsInstallerUrl ||
+                  latestRelease.macosInstallerUrl ||
+                  latestRelease.linuxInstallerUrl ||
+                  latestRelease.androidApkUrl) && (
                 <div className="space-y-2.5 pt-2 border-t border-[#23314C]">
                   <div className="text-xs font-medium text-[#93A3BD]">
                     Official Platform Packages (GitHub Releases)
@@ -296,7 +300,7 @@ export const UpdateSettingsModal: React.FC<UpdateSettingsModalProps> = ({ onClos
                     )}
                   </div>
                   <div className="text-[11px] text-[#93A3BD] pt-1">
-                    All updates are cryptographically signed and verified automatically upon download. IndexedDB project files are securely preserved.
+                    Downloads come directly from GitHub Releases. Local IndexedDB project files remain stored on your device.
                   </div>
                 </div>
               )}

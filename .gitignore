@@ -6,3 +6,14 @@ coverage/
 *.log
 .env*
 !.env.example
+desktop/node_modules/
+desktop/web-dist/
+desktop/release/
+desktop/build/
+android-app/node_modules/
+android-app/web-dist/
+android-app/android/
+release-apk/
+*.keystore
+*.jks
+

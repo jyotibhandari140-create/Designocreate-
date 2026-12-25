@@ -1,18 +1,24 @@
-name: Release & Automated Updates
+name: Release & Automated Platform Builds
 
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish artifacts to a GitHub Release (requires running on a v* tag)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-release:
+  verify:
+    name: Verify & Build Web Bundle
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -25,30 +31,254 @@ jobs:
       - name: Install Dependencies
         run: bun install --frozen-lockfile
 
-      - name: Run TypeScript Linter & Tests
+      - name: Run TypeScript Check & Unit Tests
         run: |
           bun run lint
-          bun x tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts
+          bun x tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts src/services/*.test.ts
 
-      - name: Build Web PWA Application
+      - name: Build Relative Web Bundle for Native Packaging
         run: bun run build
+        env:
+          VITE_BASE_PATH: './'
 
-      - name: Generate Update Metadata
+      - name: Upload Web dist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          retention-days: 3
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.platform }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-latest
+            build_cmd: bun run build:win
+            artifact_glob: desktop/release/*.exe
+          - platform: macos
+            os: macos-latest
+            build_cmd: bun run build:mac
+            artifact_glob: desktop/release/*.dmg
+          - platform: linux
+            os: ubuntu-latest
+            build_cmd: bun run build:linux
+            artifact_glob: desktop/release/*.AppImage
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Download Web dist Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Set Version from Tag
+        shell: bash
         run: |
-          VERSION=${GITHUB_REF#refs/tags/v}
-          mkdir -p dist-release
-          echo "{
-            \"version\": \"$VERSION\",
-            \"tagName\": \"${{ github.ref_name }}\",
-            \"publishedAt\": \"$(date -u +"%Y-%m-%dT%H:%M:%SZ")\",
-            \"releaseNotes\": \"Automated Designocreate release $VERSION\",
-            \"downloadUrl\": \"https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}\"
-          }" > dist-release/update.json
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+          fi
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('desktop/package.json', 'utf8'));
+            pkg.version = process.argv[1];
+            fs.writeFileSync('desktop/package.json', JSON.stringify(pkg, null, 2) + '\n');
+          " "$VERSION"
 
-      - name: Create GitHub Release and Upload Assets
+      - name: Install Desktop Packager Dependencies
+        working-directory: desktop
+        run: bun install
+
+      - name: Build Desktop Installer (${{ matrix.platform }})
+        working-directory: desktop
+        run: ${{ matrix.build_cmd }}
+        env:
+          # Optional code signing secrets (configured in GitHub Settings -> Secrets)
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - name: Upload Desktop Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: ${{ matrix.artifact_glob }}
+          if-no-files-found: error
+          retention-days: 7
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Download Web dist Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Resolve Version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Capacitor Dependencies & Sync Android Project
+        working-directory: android-app
+        run: |
+          bun install
+          bun run prepare-web
+          if [ ! -d "android" ]; then
+            bun x cap add android
+          fi
+          bun x cap sync android
+
+      - name: Build Signed Release or Debug APK
+        id: apk
+        working-directory: android-app/android
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x gradlew
+          mkdir -p ../../release-apk
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "Building release APK signed with repository keystore secret..."
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/designocreate-release.jks
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file=/tmp/designocreate-release.jks \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASS"
+            OUT="Designocreate-${APP_VERSION}-release.apk"
+            cp app/build/outputs/apk/release/app-release.apk "../../release-apk/$OUT"
+          else
+            echo "No Android release signing secrets configured; building installable debug-signed APK..."
+            ./gradlew assembleDebug
+            OUT="Designocreate-${APP_VERSION}-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "../../release-apk/$OUT"
+          fi
+          echo "filename=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Remove Temporary Keystore
+        if: always()
+        run: rm -f /tmp/designocreate-release.jks
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-apk/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify, build-desktop, build-android]
+    if: always() && needs.verify.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Download Desktop Installer Artifacts
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: desktop-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Download Android APK Artifact
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: android-apk
+          path: dist-release
+
+      - name: Generate Checksums & Update Metadata
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          cd dist-release
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          shopt -s nullglob
+          BINARIES=(*.exe *.dmg *.AppImage *.apk)
+          if [ ${#BINARIES[@]} -gt 0 ]; then
+            sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+          fi
+          node -e "
+            const fs = require('fs');
+            const files = fs.readdirSync('.').filter(f => /\.(exe|dmg|AppImage|apk)$/i.test(f));
+            const meta = {
+              version: process.argv[1],
+              tagName: process.argv[2],
+              publishedAt: new Date().toISOString(),
+              repository: process.argv[3],
+              assets: files.map(name => ({
+                name,
+                size: fs.statSync(name).size,
+                downloadUrl: 'https://github.com/' + process.argv[3] + '/releases/download/' + process.argv[2] + '/' + name
+              }))
+            };
+            fs.writeFileSync('update.json', JSON.stringify(meta, null, 2) + '\n');
+          " "$VERSION" "${{ github.ref_name }}" "${{ github.repository }}"
+          ls -lh
+
+      - name: Create GitHub Release and Upload Genuine Artifacts
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist-release/*.exe
+            dist-release/*.dmg
+            dist-release/*.AppImage
+            dist-release/*.apk
+            dist-release/SHA256SUMS.txt
             dist-release/update.json
           draft: false
           prerelease: false

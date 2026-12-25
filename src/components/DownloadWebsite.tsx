@@ -8,6 +8,7 @@ import {
   HelpCircle,
   Layers,
   Monitor,
+  RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -15,7 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { BrandMark } from './BrandMark';
-import { CURRENT_VERSION, GITHUB_REPO, fetchReleaseHistory, type ReleaseInfo } from '../services/updateManager';
+import {
+  CURRENT_VERSION,
+  GITHUB_RELEASES_URL,
+  fetchLatestRelease,
+  fetchReleaseHistory,
+  type ReleaseInfo,
+} from '../services/updateManager';
 
 interface DownloadWebsiteProps {
   onLaunchApp: () => void;
@@ -25,14 +32,25 @@ type WebsitePage = 'home' | 'features' | 'download' | 'releases' | 'about' | 'fa
 
 export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp }) => {
   const [currentPage, setCurrentPage] = useState<WebsitePage>('home');
+  const [latestRelease, setLatestRelease] = useState<ReleaseInfo | null>(null);
   const [releaseHistory, setReleaseHistory] = useState<ReleaseInfo[]>([]);
+  const [loadingReleases, setLoadingReleases] = useState<boolean>(true);
   const [showIosModal, setShowIosModal] = useState(false);
 
-  React.useEffect(() => {
-    fetchReleaseHistory().then((history) => {
+  const loadReleases = React.useCallback(async () => {
+    setLoadingReleases(true);
+    try {
+      const [latest, history] = await Promise.all([fetchLatestRelease(), fetchReleaseHistory()]);
+      setLatestRelease(latest);
       setReleaseHistory(history);
-    });
+    } finally {
+      setLoadingReleases(false);
+    }
   }, []);
+
+  React.useEffect(() => {
+    void loadReleases();
+  }, [loadReleases]);
 
   const handleNavigate = (page: WebsitePage) => {
     setCurrentPage(page);
@@ -282,165 +300,270 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
         )}
 
 
-        {currentPage === 'download' && (
-          <div className="py-16 px-4 sm:px-8 max-w-6xl mx-auto space-y-12">
-            <div className="text-center space-y-3">
-              <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Download Center</h1>
-              <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                Get Designocreate for your preferred operating system. All downloads include automatic signed updates.
-              </p>
-            </div>
+        {currentPage === 'download' && (() => {
+          const releaseDateLabel = latestRelease?.hasPublishedRelease && latestRelease.publishedAt
+            ? new Date(latestRelease.publishedAt).toLocaleDateString()
+            : 'Pending release';
+          const releaseVersionLabel = latestRelease?.hasPublishedRelease
+            ? latestRelease.tagName
+            : `v${CURRENT_VERSION}`;
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {[
-                {
-                  platform: 'Windows',
-                  desc: 'Windows 10 / 11 (64-bit)',
-                  version: `v${CURRENT_VERSION}`,
-                  size: '~48 MB',
-                  date: 'Stable Release',
-                  icon: Monitor,
-                  url: `https://github.com/${GITHUB_REPO}/releases/latest`,
-                  available: true,
-                },
-                {
-                  platform: 'macOS',
-                  desc: 'macOS Apple Silicon & Intel',
-                  version: `v${CURRENT_VERSION}`,
-                  size: '~52 MB',
-                  date: 'Stable Release',
-                  icon: Terminal,
-                  url: `https://github.com/${GITHUB_REPO}/releases/latest`,
-                  available: true,
-                },
-                {
-                  platform: 'Linux',
-                  desc: 'AppImage / DEB package',
-                  version: `v${CURRENT_VERSION}`,
-                  size: '~45 MB',
-                  date: 'Stable Release',
-                  icon: Globe,
-                  url: `https://github.com/${GITHUB_REPO}/releases/latest`,
-                  available: true,
-                },
-                {
-                  platform: 'Android',
-                  desc: 'Android APK (Signed)',
-                  version: `v${CURRENT_VERSION}`,
-                  size: '~18 MB',
-                  date: 'Stable Release',
-                  icon: Smartphone,
-                  url: `https://github.com/${GITHUB_REPO}/releases/latest`,
-                  available: true,
-                },
-                {
-                  platform: 'iPhone / iPad',
-                  desc: 'Installable PWA via Safari',
-                  version: `v${CURRENT_VERSION}`,
-                  size: 'Instant',
-                  date: 'PWA Web App',
-                  icon: Smartphone,
-                  onClick: () => setShowIosModal(true),
-                  available: true,
-                  buttonText: 'View Instructions',
-                },
-                {
-                  platform: 'Web Browser',
-                  desc: 'Run instantly with zero install',
-                  version: `v${CURRENT_VERSION}`,
-                  size: 'Cloud Ready',
-                  date: 'Always Up to Date',
-                  icon: Globe,
-                  onClick: onLaunchApp,
-                  available: true,
-                  buttonText: 'Launch App',
-                },
-              ].map((card, idx) => (
-                <div
-                  key={idx}
-                  className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] flex flex-col justify-between space-y-5"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="w-10 h-10 rounded-xl bg-[#090D16] border border-[#23314C] flex items-center justify-center text-[#23E2B8]">
-                        <card.icon className="w-5 h-5" />
+          const windowsAsset = latestRelease?.assets.windows;
+          const macosAsset = latestRelease?.assets.macos;
+          const linuxAsset = latestRelease?.assets.linux;
+          const androidAsset = latestRelease?.assets.android;
+
+          const cards: Array<{
+            platform: string;
+            desc: string;
+            version: string;
+            size: string;
+            date: string;
+            icon: React.ComponentType<{ className?: string }>;
+            url?: string;
+            fileName?: string;
+            onClick?: () => void;
+            available: boolean;
+            buttonText?: string;
+            statusNote?: string;
+          }> = [
+            {
+              platform: 'Windows',
+              desc: 'Windows 10 / 11 (64-bit) · .exe installer',
+              version: windowsAsset ? releaseVersionLabel : 'Not published',
+              size: windowsAsset ? windowsAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
+              date: windowsAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
+              icon: Monitor,
+              url: windowsAsset?.url,
+              fileName: windowsAsset?.name,
+              available: Boolean(windowsAsset),
+              buttonText: windowsAsset ? 'Download (.exe)' : undefined,
+              statusNote: windowsAsset?.name,
+            },
+            {
+              platform: 'macOS',
+              desc: 'macOS Apple Silicon & Intel · .dmg image',
+              version: macosAsset ? releaseVersionLabel : 'Not published',
+              size: macosAsset ? macosAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
+              date: macosAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
+              icon: Terminal,
+              url: macosAsset?.url,
+              fileName: macosAsset?.name,
+              available: Boolean(macosAsset),
+              buttonText: macosAsset ? 'Download (.dmg)' : undefined,
+              statusNote: macosAsset?.name,
+            },
+            {
+              platform: 'Linux',
+              desc: 'Linux 64-bit · .AppImage package',
+              version: linuxAsset ? releaseVersionLabel : 'Not published',
+              size: linuxAsset ? linuxAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
+              date: linuxAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
+              icon: Globe,
+              url: linuxAsset?.url,
+              fileName: linuxAsset?.name,
+              available: Boolean(linuxAsset),
+              buttonText: linuxAsset ? 'Download (.AppImage)' : undefined,
+              statusNote: linuxAsset?.name,
+            },
+            {
+              platform: 'Android',
+              desc: 'Android package · .apk installer',
+              version: androidAsset ? releaseVersionLabel : 'Not published',
+              size: androidAsset ? androidAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
+              date: androidAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
+              icon: Smartphone,
+              url: androidAsset?.url,
+              fileName: androidAsset?.name,
+              available: Boolean(androidAsset),
+              buttonText: androidAsset ? 'Download (.apk)' : undefined,
+              statusNote: androidAsset?.name,
+            },
+            {
+              platform: 'iPhone / iPad',
+              desc: 'Installable PWA via Safari',
+              version: `v${CURRENT_VERSION}`,
+              size: 'Instant',
+              date: 'PWA Web App',
+              icon: Smartphone,
+              onClick: () => setShowIosModal(true),
+              available: true,
+              buttonText: 'View Instructions',
+            },
+            {
+              platform: 'Web Browser',
+              desc: 'Run instantly with zero install',
+              version: `v${CURRENT_VERSION}`,
+              size: 'No Download',
+              date: 'Always Up to Date',
+              icon: Globe,
+              onClick: onLaunchApp,
+              available: true,
+              buttonText: 'Launch App',
+            },
+          ];
+
+          const hasAnyNativeBinary = Boolean(windowsAsset || macosAsset || linuxAsset || androidAsset);
+
+          return (
+            <div className="py-16 px-4 sm:px-8 max-w-6xl mx-auto space-y-10">
+              <div className="text-center space-y-3">
+                <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Download Center</h1>
+                <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
+                  Download buttons connect directly to verified GitHub Release assets. Platforms without a published build show Coming Soon.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadReleases()}
+                    disabled={loadingReleases}
+                    className="h-9 px-3.5 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#EEF2F7] inline-flex items-center gap-2 disabled:opacity-60 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[#23E2B8] ${loadingReleases ? 'animate-spin' : ''}`} />
+                    <span>{loadingReleases ? 'Checking GitHub Releases...' : 'Refresh Release Status'}</span>
+                  </button>
+                  <a
+                    href={GITHUB_RELEASES_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-9 px-3.5 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] hover:text-[#EEF2F7] inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <span>View GitHub Releases</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              </div>
+
+              {!loadingReleases && !hasAnyNativeBinary && (
+                <div className="max-w-3xl mx-auto rounded-xl bg-[#121A2B] border border-[#23314C] px-5 py-3.5 text-center text-xs text-[#CBD5E1]">
+                  {latestRelease?.body ||
+                    'Native desktop and Android installers have not been published to GitHub Releases yet. You can launch the Web Browser editor or install the PWA right now.'}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {cards.map((card) => (
+                  <div
+                    key={card.platform}
+                    className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] flex flex-col justify-between space-y-5"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="w-10 h-10 rounded-xl bg-[#090D16] border border-[#23314C] flex items-center justify-center text-[#23E2B8] shrink-0">
+                          <card.icon className="w-5 h-5" />
+                        </div>
+                        <span
+                          className={`font-mono text-xs px-2.5 py-1 rounded-full ${
+                            card.available
+                              ? 'bg-[#182338] text-[#23E2B8]'
+                              : 'bg-[#182338] text-[#93A3BD]'
+                          }`}
+                        >
+                          {card.version}
+                        </span>
                       </div>
-                      <span className="font-mono text-xs px-2.5 py-1 rounded-full bg-[#182338] text-[#23E2B8]">
-                        {card.version}
-                      </span>
+                      <h3 className="font-display font-bold text-xl text-[#EEF2F7]">{card.platform}</h3>
+                      <p className="text-xs text-[#93A3BD]">{card.desc}</p>
+                      {card.statusNote && (
+                        <p className="text-[11px] font-mono text-[#93A3BD] truncate" title={card.statusNote}>
+                          {card.statusNote}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[#93A3BD] pt-2 border-t border-[#23314C]">
+                        <span>{card.size}</span>
+                        <span>{card.date}</span>
+                      </div>
                     </div>
-                    <h3 className="font-display font-bold text-xl text-[#EEF2F7]">{card.platform}</h3>
-                    <p className="text-xs text-[#93A3BD]">{card.desc}</p>
-                    <div className="flex items-center justify-between text-[11px] font-mono text-[#93A3BD] pt-2 border-t border-[#23314C]">
-                      <span>{card.size}</span>
-                      <span>{card.date}</span>
-                    </div>
-                  </div>
 
-                  {card.available ? (
-                    card.onClick ? (
+                    {card.available ? (
+                      card.onClick ? (
+                        <button
+                          type="button"
+                          onClick={card.onClick}
+                          className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <span>{card.buttonText ?? 'Open'}</span>
+                          <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </button>
+                      ) : (
+                        <a
+                          href={card.url}
+                          download={card.fileName}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <span>{card.buttonText ?? 'Download Installer'}</span>
+                        </a>
+                      )
+                    ) : (
                       <button
                         type="button"
-                        onClick={card.onClick}
-                        className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+                        disabled
+                        className="w-full h-10 rounded-xl bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] cursor-not-allowed"
                       >
-                        <span>{card.buttonText ?? 'Download'}</span>
-                        <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
+                        Coming Soon
                       </button>
-                    ) : (
-                      <a
-                        href={card.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <span>Download Installer</span>
-                        <ExternalLink className="w-3.5 h-3.5 stroke-[2.5]" />
-                      </a>
-                    )
-                  ) : (
-                    <button
-                      type="button"
-                      disabled
-                      className="w-full h-10 rounded-xl bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] cursor-not-allowed"
-                    >
-                      Coming Soon
-                    </button>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {currentPage === 'releases' && (
           <div className="py-16 px-4 sm:px-8 max-w-4xl mx-auto space-y-8">
             <div className="text-center space-y-3">
               <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Release Notes</h1>
               <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                Changelog and version history for Designocreate.
+                Changelog and version history published on GitHub Releases for Designocreate.
               </p>
             </div>
 
             <div className="space-y-6">
-              {releaseHistory.map((rel) => (
-                <div key={rel.tagName} className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="font-display font-bold text-lg text-[#EEF2F7]">{rel.name}</span>
-                      <span className="px-2.5 py-0.5 rounded bg-[#182338] text-[#23E2B8] font-mono text-xs">
-                        {rel.tagName}
-                      </span>
-                    </div>
-                    <span className="text-xs text-[#93A3BD] font-mono">
-                      {new Date(rel.publishedAt).toLocaleDateString()}
-                    </span>
-                  </div>
-                  <p className="text-xs sm:text-sm text-[#CBD5E1] whitespace-pre-line leading-relaxed">
-                    {rel.body}
-                  </p>
+              {loadingReleases ? (
+                <div className="p-8 rounded-2xl bg-[#121A2B] border border-[#23314C] text-center text-sm text-[#93A3BD]">
+                  Loading release history from GitHub...
                 </div>
-              ))}
+              ) : releaseHistory.length === 0 ? (
+                <div className="p-8 rounded-2xl bg-[#121A2B] border border-[#23314C] text-center space-y-4">
+                  <p className="text-sm text-[#CBD5E1]">
+                    No GitHub Releases have been published yet.
+                  </p>
+                  <a
+                    href={GITHUB_RELEASES_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-10 px-4 rounded-xl bg-[#182338] hover:bg-[#223250] border border-[#23314C] text-xs font-semibold text-[#EEF2F7] inline-flex items-center gap-2 transition-colors"
+                  >
+                    <span>Open GitHub Releases Page</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+              ) : (
+                releaseHistory.map((rel) => (
+                  <div key={rel.tagName} className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <span className="font-display font-bold text-lg text-[#EEF2F7]">{rel.name}</span>
+                        <span className="px-2.5 py-0.5 rounded bg-[#182338] text-[#23E2B8] font-mono text-xs">
+                          {rel.tagName}
+                        </span>
+                      </div>
+                      {rel.publishedAt && (
+                        <span className="text-xs text-[#93A3BD] font-mono">
+                          {new Date(rel.publishedAt).toLocaleDateString()}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs sm:text-sm text-[#CBD5E1] whitespace-pre-line leading-relaxed">
+                      {rel.body}
+                    </p>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}
@@ -486,7 +609,7 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
                 },
                 {
                   q: 'How do automatic updates work?',
-                  a: 'Designocreate checks for signed GitHub releases and notifies you whenever a new version is available, ensuring your projects remain fully compatible.',
+                  a: 'Designocreate checks GitHub Releases for new versions and updates automatically for the web PWA while keeping your IndexedDB project data safe.',
                 },
                 {
                   q: 'Can I export 4K 60 FPS video?',
