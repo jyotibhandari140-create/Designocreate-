@@ -29,7 +29,7 @@ export interface ReleaseInfo {
 }
 
 export const CURRENT_VERSION = '1.0.0';
-export const GITHUB_REPO = 'jyotibhandari140-create/Designocreate';
+export const GITHUB_REPO = 'jyotibhandari140-create/Designocreate-';
 export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 
 const METADATA_EXTENSIONS = ['.json', '.yml', '.yaml', '.blockmap', '.sig', '.sha256', '.sha512', '.txt', '.md'];
