@@ -30,6 +30,9 @@ interface ObjectTransformOverlayProps {
   moveEnabled: boolean;
   onTransform: (layerId: string, patch: ObjectTransformPatch, commit: boolean) => void;
   onRequestContextMenu: (clientX: number, clientY: number, layerId: string) => void;
+  onResolveLayerAbove?: (clientX: number, clientY: number, baseLayerId: string) => string | null;
+  onSelectLayer?: (layerId: string) => void;
+  subscribeSceneSync?: (listener: () => void) => () => void;
   onEditText?: () => void;
 }
 
@@ -117,11 +120,16 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
   moveEnabled,
   onTransform,
   onRequestContextMenu,
+  onResolveLayerAbove,
+  onSelectLayer,
+  subscribeSceneSync,
   onEditText,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const onTransformRef = useRef(onTransform);
   const onContextMenuRef = useRef(onRequestContextMenu);
+  const onResolveLayerAboveRef = useRef(onResolveLayerAbove);
+  const onSelectLayerRef = useRef(onSelectLayer);
   const dragRef = useRef<ActiveDragSession | null>(null);
   const longPressTimerRef = useRef<number>(0);
   const [readout, setReadout] = useState<string | null>(null);
@@ -130,6 +138,8 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
 
   onTransformRef.current = onTransform;
   onContextMenuRef.current = onRequestContextMenu;
+  onResolveLayerAboveRef.current = onResolveLayerAbove;
+  onSelectLayerRef.current = onSelectLayer;
 
   // Keep projected bounding box in sync with scene, camera, layer transforms, and stage size.
   useEffect(() => {
@@ -142,9 +152,13 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
       setGeom(next);
     };
     update();
+    const unsubSync = subscribeSceneSync?.(update);
     const raf = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(raf);
-  }, [engine, layer, currentTime, stageWidth, stageHeight, stageZoom, panOffset]);
+    return () => {
+      unsubSync?.();
+      cancelAnimationFrame(raf);
+    };
+  }, [engine, layer, currentTime, stageWidth, stageHeight, stageZoom, panOffset, subscribeSceneSync]);
 
   // Clean up timers & drag listeners on unmount or layer change.
   useEffect(() => {
@@ -188,10 +202,23 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
     e: React.PointerEvent,
     mode: ActiveDragSession['mode'],
   ) => {
-    // Only primary mouse button initiates transforms; right-click opens context menu cleanly.
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Only primary mouse button initiates transforms; right-click/Ctrl-click opens context menu cleanly.
+    if (
+      e.pointerType === 'mouse' &&
+      (e.button !== 0 || (e.buttons & 2) !== 0 || (e.ctrlKey && e.button === 0))
+    ) {
+      return;
+    }
     if (isLocked) return;
     if (mode === 'move' && !moveEnabled) return;
+
+    if (mode === 'move') {
+      const aboveId = onResolveLayerAboveRef.current?.(e.clientX, e.clientY, layer.id) ?? null;
+      if (aboveId && aboveId !== layer.id) {
+        // Yield cleanly to PreviewStage so clicking an overlapping frontmost object selects & drags it.
+        return;
+      }
+    }
 
     const rootEl = rootRef.current;
     if (!rootEl) return;
@@ -375,7 +402,12 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
     e.preventDefault();
     e.stopPropagation();
     clearLongPress();
-    onContextMenuRef.current(e.clientX, e.clientY, layer.id);
+    const aboveId = onResolveLayerAboveRef.current?.(e.clientX, e.clientY, layer.id) ?? null;
+    const targetId = aboveId ?? layer.id;
+    if (targetId !== layer.id) {
+      onSelectLayerRef.current?.(targetId);
+    }
+    onContextMenuRef.current(e.clientX, e.clientY, targetId);
   };
 
   const cornerList: Array<{ key: 'nw' | 'ne' | 'se' | 'sw'; pt: { x: number; y: number } }> = [
@@ -468,8 +500,10 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
         </div>
       )}
 
-      {/* Edge Resize Handles (n, e, s, w) */}
+      {/* Edge Resize Handles (n, e, s, w) - hidden on very small boxes so corners & move stay accessible */}
       {!isLocked &&
+        geom.widthPx >= 42 &&
+        geom.heightPx >= 42 &&
         edgeList.map(({ key, pt }) => {
           const isHorizontalEdge = key === 'n' || key === 's';
           const angle = isHorizontalEdge ? geom.rotationDeg : geom.rotationDeg + 90;
@@ -488,7 +522,7 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
                 transform: `translate(-50%, -50%) rotate(${angle}deg)`,
                 cursor: getCursorForHandle(key, geom.rotationDeg),
               }}
-              className="pointer-events-auto absolute w-7 h-7 flex items-center justify-center touch-none focus:outline-none group"
+              className="pointer-events-auto z-10 absolute w-7 h-7 flex items-center justify-center touch-none focus:outline-none group"
             >
               <span className="block w-3.5 h-1.5 rounded-full bg-[#EEF2F7] border border-[#23E2B8] shadow-md transition-transform group-hover:scale-125 group-active:scale-125" />
             </button>
@@ -512,7 +546,7 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
               transform: `translate(-50%, -50%) rotate(${geom.rotationDeg}deg)`,
               cursor: getCursorForHandle(key, geom.rotationDeg),
             }}
-            className="pointer-events-auto absolute w-8 h-8 flex items-center justify-center touch-none focus:outline-none group"
+            className="pointer-events-auto z-20 absolute w-8 h-8 flex items-center justify-center touch-none focus:outline-none group"
           >
             <span className="block w-2.5 h-2.5 rounded-[2px] bg-[#EEF2F7] border-[1.75px] border-[#23E2B8] shadow-md transition-transform group-hover:scale-125 group-active:scale-125" />
           </button>
@@ -533,7 +567,7 @@ export const ObjectTransformOverlay: React.FC<ObjectTransformOverlayProps> = ({
             top: `${rotateHandlePos.y}px`,
             transform: 'translate(-50%, -50%)',
           }}
-          className="pointer-events-auto absolute w-8 h-8 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none focus:outline-none group"
+          className="pointer-events-auto z-30 absolute w-8 h-8 flex items-center justify-center cursor-grab active:cursor-grabbing touch-none focus:outline-none group"
         >
           <span className="w-5 h-5 rounded-full bg-[#101829] border-[1.75px] border-[#23E2B8] text-[#23E2B8] shadow-lg flex items-center justify-center transition-transform group-hover:scale-110 group-active:scale-110 group-hover:bg-[#23E2B8] group-hover:text-[#090D16]">
             <RotateCw className="w-2.5 h-2.5" />

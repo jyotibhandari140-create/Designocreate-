@@ -29,8 +29,31 @@ export interface ReleaseInfo {
 }
 
 export const CURRENT_VERSION = '1.0.0';
+export const APP_VERSION = CURRENT_VERSION;
 export const GITHUB_REPO = 'jyotibhandari140-create/Designocreate-';
-export const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
+export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;
+export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
+
+export type InstallerPlatform = 'windows' | 'macos' | 'linux' | 'android';
+
+export interface ReleaseAssetCheckEntry {
+  available: boolean;
+  fileName: string;
+  downloadUrl: string;
+  sizeBytes: number;
+}
+
+export interface ReleaseCheckResult {
+  status: 'update_available' | 'up_to_date' | 'no_release' | 'error';
+  currentVersion: string;
+  latestVersion: string;
+  tagName: string;
+  releaseUrl: string;
+  checksumUrl?: string;
+  checkedAt: number;
+  errorMessage?: string;
+  assets: Partial<Record<InstallerPlatform, ReleaseAssetCheckEntry>>;
+}
 
 const METADATA_EXTENSIONS = ['.json', '.yml', '.yaml', '.blockmap', '.sig', '.sha256', '.sha512', '.txt', '.md'];
 
@@ -219,6 +242,116 @@ export function getAutoUpdateEnabled(): boolean {
 export function setAutoUpdateEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return;
   localStorage.setItem('designocreate:auto_update_enabled', String(enabled));
+}
+
+export const getAutoUpdateCheckEnabled = getAutoUpdateEnabled;
+export const setAutoUpdateCheckEnabled = setAutoUpdateEnabled;
+
+export function getLastUpdateCheckTime(): number | null {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem('designocreate:last_update_check');
+  if (!raw) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function setLastUpdateCheckTime(timestamp: number): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem('designocreate:last_update_check', String(timestamp));
+}
+
+export function detectClientPlatform(): InstallerPlatform | 'web' {
+  if (typeof navigator === 'undefined') return 'web';
+  const ua = navigator.userAgent.toLowerCase();
+  if (ua.includes('android')) return 'android';
+  if (ua.includes('win')) return 'windows';
+  if (ua.includes('mac') && !ua.includes('iphone') && !ua.includes('ipad')) return 'macos';
+  if (ua.includes('linux')) return 'linux';
+  return 'web';
+}
+
+function toCheckEntry(asset?: ReleaseAsset): ReleaseAssetCheckEntry | undefined {
+  if (!asset) return undefined;
+  return {
+    available: Boolean(asset.url),
+    fileName: asset.name,
+    downloadUrl: asset.url,
+    sizeBytes: asset.sizeBytes,
+  };
+}
+
+export async function checkLatestGitHubRelease(
+  currentVersion = APP_VERSION,
+): Promise<ReleaseCheckResult> {
+  const checkedAt = Date.now();
+  try {
+    const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: {
+        Accept: 'application/vnd.github.v3+json',
+      },
+    });
+    if (res.status === 404) {
+      return {
+        status: 'no_release',
+        currentVersion,
+        latestVersion: currentVersion,
+        tagName: `v${currentVersion}`,
+        releaseUrl: GITHUB_RELEASES_URL,
+        checkedAt,
+        assets: {},
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: 'error',
+        currentVersion,
+        latestVersion: currentVersion,
+        tagName: `v${currentVersion}`,
+        releaseUrl: GITHUB_RELEASES_URL,
+        checkedAt,
+        errorMessage: `GitHub returned ${res.status}`,
+        assets: {},
+      };
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    const info = parseGitHubReleasePayload(data);
+    const rawAssets = Array.isArray(data.assets) ? (data.assets as RawGitHubAsset[]) : [];
+    const checksumAsset = rawAssets.find((a) => {
+      const n = typeof a?.name === 'string' ? a.name.toLowerCase() : '';
+      const u = typeof a?.browser_download_url === 'string' ? a.browser_download_url : '';
+      return (n.includes('sha256') || n.includes('checksum')) && isSafeGitHubDownloadUrl(u);
+    });
+    const isNewer = compareVersions(currentVersion, info.version) < 0;
+    return {
+      status: isNewer ? 'update_available' : 'up_to_date',
+      currentVersion,
+      latestVersion: info.version,
+      tagName: info.tagName,
+      releaseUrl: info.htmlUrl,
+      checksumUrl:
+        typeof checksumAsset?.browser_download_url === 'string'
+          ? checksumAsset.browser_download_url
+          : undefined,
+      checkedAt,
+      assets: {
+        windows: toCheckEntry(info.assets.windows),
+        macos: toCheckEntry(info.assets.macos),
+        linux: toCheckEntry(info.assets.linux),
+        android: toCheckEntry(info.assets.android),
+      },
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      currentVersion,
+      latestVersion: currentVersion,
+      tagName: `v${currentVersion}`,
+      releaseUrl: GITHUB_RELEASES_URL,
+      checkedAt,
+      errorMessage: err instanceof Error ? err.message : 'Network request failed.',
+      assets: {},
+    };
+  }
 }
 
 export async function checkForPwaUpdate(): Promise<boolean> {

@@ -453,3 +453,34 @@ export function computeScrubAutoScrollDelta(params: {
   return 0;
 }
 
+/**
+ * Computes new timeline horizontal zoom (pxPerSec) and scrollLeft during a two-finger
+ * pinch gesture, keeping the timeline time under the pinch midpoint anchored.
+ */
+export function computeTimelinePinchZoom(params: {
+  startPxPerSec: number;
+  startScrollLeft: number;
+  startDistance: number;
+  currentDistance: number;
+  midClientX: number;
+  scrollerLeft: number;
+  labelColWidth: number;
+}): { pxPerSec: number; scrollLeft: number } {
+  const {
+    startPxPerSec,
+    startScrollLeft,
+    startDistance,
+    currentDistance,
+    midClientX,
+    scrollerLeft,
+    labelColWidth,
+  } = params;
+  const safeStartPx = Math.max(MIN_TIMELINE_ZOOM, startPxPerSec);
+  const ratio = clamp(currentDistance / Math.max(12, startDistance), 0.25, 4);
+  const nextPxPerSec = Number(clamp(safeStartPx * ratio, MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM).toFixed(2));
+  const trackMidPx = Math.max(0, midClientX - scrollerLeft + startScrollLeft - labelColWidth);
+  const timeAtMid = trackMidPx / safeStartPx;
+  const nextTrackMidPx = timeAtMid * nextPxPerSec;
+  const nextScrollLeft = Math.max(0, Math.round(nextTrackMidPx - (midClientX - scrollerLeft - labelColWidth)));
+  return { pxPerSec: nextPxPerSec, scrollLeft: nextScrollLeft };
+}

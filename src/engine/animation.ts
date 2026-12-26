@@ -24,6 +24,8 @@ import { DEFAULT_COLOR_WHEEL, hasActiveColorGrading, clampColorWheel } from './c
 
 export const DEFAULT_LAYER_EFFECTS: LayerEffects = {
   blur: 0,
+  motionBlur: 0,
+  motionBlurAngle: 0,
   brightness: 100,
   contrast: 100,
   exposure: 0,
@@ -38,6 +40,13 @@ export const DEFAULT_LAYER_EFFECTS: LayerEffects = {
   glow: 0,
   glowColor: '#23E2B8',
   vignette: 0,
+  filmGrain: 0,
+  filmGrainSize: 1.5,
+  chromaticAberration: 0,
+  chromaticAngle: 0,
+  distortion: 0,
+  distortionType: 'wave',
+  distortionScale: 8,
   shadowsWheel: { ...DEFAULT_COLOR_WHEEL },
   midtonesWheel: { ...DEFAULT_COLOR_WHEEL },
   highlightsWheel: { ...DEFAULT_COLOR_WHEEL },
@@ -53,6 +62,10 @@ export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {
   keyIntensity: 0.0,
   keyAngleX: 25,
   keyAngleY: 35,
+  keyPosX: 4.5,
+  keyPosY: 5.5,
+  keyPosZ: 10,
+  useKeyPosition: false,
   rimColor: '#23E2B8',
   rimIntensity: 0.0,
   rimAngle: -135,
@@ -61,7 +74,14 @@ export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {
   spotlightIntensity: 0.85,
   spotlightX: 0,
   spotlightY: 1,
+  spotlightZ: 8,
   spotlightRadius: 7.5,
+  spotlightSoftness: 55,
+  shadowEnabled: false,
+  shadowIntensity: 48,
+  shadowBlur: 35,
+  shadowDistance: 45,
+  shadowColor: '#050811',
   keyframes: {},
 };
 
@@ -257,6 +277,20 @@ export function evaluateLayerEffects(layer: Layer, time: number): LayerEffects {
   const kf = layer.effectKeyframes ?? {};
   return {
     blur: clamp(evaluateTrack(kf.blur, time, base.blur ?? DEFAULT_LAYER_EFFECTS.blur), 0, 24),
+    motionBlur: clamp(
+      evaluateTrack(kf.motionBlur, time, base.motionBlur ?? DEFAULT_LAYER_EFFECTS.motionBlur ?? 0),
+      0,
+      100,
+    ),
+    motionBlurAngle: clamp(
+      evaluateTrack(
+        kf.motionBlurAngle,
+        time,
+        base.motionBlurAngle ?? DEFAULT_LAYER_EFFECTS.motionBlurAngle ?? 0,
+      ),
+      -180,
+      180,
+    ),
     brightness: clamp(
       evaluateTrack(kf.brightness, time, base.brightness ?? DEFAULT_LAYER_EFFECTS.brightness),
       0,
@@ -315,6 +349,41 @@ export function evaluateLayerEffects(layer: Layer, time: number): LayerEffects {
       0,
       100,
     ),
+    filmGrain: clamp(
+      evaluateTrack(kf.filmGrain, time, base.filmGrain ?? DEFAULT_LAYER_EFFECTS.filmGrain ?? 0),
+      0,
+      100,
+    ),
+    filmGrainSize: clamp(base.filmGrainSize ?? DEFAULT_LAYER_EFFECTS.filmGrainSize ?? 1.5, 1, 4),
+    chromaticAberration: clamp(
+      evaluateTrack(
+        kf.chromaticAberration,
+        time,
+        base.chromaticAberration ?? DEFAULT_LAYER_EFFECTS.chromaticAberration ?? 0,
+      ),
+      0,
+      100,
+    ),
+    chromaticAngle: clamp(
+      base.chromaticAngle ?? DEFAULT_LAYER_EFFECTS.chromaticAngle ?? 0,
+      -180,
+      180,
+    ),
+    distortion: clamp(
+      evaluateTrack(kf.distortion, time, base.distortion ?? DEFAULT_LAYER_EFFECTS.distortion ?? 0),
+      0,
+      100,
+    ),
+    distortionType: base.distortionType ?? DEFAULT_LAYER_EFFECTS.distortionType ?? 'wave',
+    distortionScale: clamp(
+      evaluateTrack(
+        kf.distortionScale,
+        time,
+        base.distortionScale ?? DEFAULT_LAYER_EFFECTS.distortionScale ?? 8,
+      ),
+      1,
+      20,
+    ),
     shadowsWheel: clampColorWheel(base.shadowsWheel),
     midtonesWheel: clampColorWheel(base.midtonesWheel),
     highlightsWheel: clampColorWheel(base.highlightsWheel),
@@ -324,12 +393,16 @@ export function evaluateLayerEffects(layer: Layer, time: number): LayerEffects {
 export function hasActiveLayerEffects(effects: LayerEffects): boolean {
   return (
     effects.blur > 0.05 ||
+    (effects.motionBlur ?? 0) > 0.1 ||
     hasActiveColorGrading(effects) ||
     effects.grayscale > 0.1 ||
     effects.sepia > 0.1 ||
     effects.invert > 0.1 ||
     effects.glow > 0.1 ||
-    effects.vignette > 0.1
+    effects.vignette > 0.1 ||
+    (effects.filmGrain ?? 0) > 0.1 ||
+    (effects.chromaticAberration ?? 0) > 0.1 ||
+    (effects.distortion ?? 0) > 0.1
   );
 }
 
@@ -337,6 +410,7 @@ export function evaluateLighting(lighting: LightingConfig | undefined, time: num
   const base = lighting ?? DEFAULT_LIGHTING_CONFIG;
   const kf = base.keyframes ?? {};
   return {
+    ...DEFAULT_LIGHTING_CONFIG,
     ...base,
     enabled: base.enabled !== false,
     exposure: clamp(evaluateTrack(kf.exposure, time, base.exposure ?? 1.0), 0.4, 2.2),
@@ -346,12 +420,31 @@ export function evaluateLighting(lighting: LightingConfig | undefined, time: num
       2.2,
     ),
     keyIntensity: clamp(evaluateTrack(kf.keyIntensity, time, base.keyIntensity ?? 0), 0, 2.5),
+    keyAngleX: clamp(evaluateTrack(kf.keyAngleX, time, base.keyAngleX ?? 25), -89, 89),
+    keyAngleY: clamp(evaluateTrack(kf.keyAngleY, time, base.keyAngleY ?? 35), -89, 89),
+    keyPosX: clamp(base.keyPosX ?? DEFAULT_LIGHTING_CONFIG.keyPosX ?? 4.5, -14, 14),
+    keyPosY: clamp(base.keyPosY ?? DEFAULT_LIGHTING_CONFIG.keyPosY ?? 5.5, -14, 14),
+    keyPosZ: clamp(base.keyPosZ ?? DEFAULT_LIGHTING_CONFIG.keyPosZ ?? 10, 1.5, 22),
+    useKeyPosition: Boolean(base.useKeyPosition),
     rimIntensity: clamp(evaluateTrack(kf.rimIntensity, time, base.rimIntensity ?? 0), 0, 2.2),
     spotlightIntensity: clamp(
       evaluateTrack(kf.spotlightIntensity, time, base.spotlightIntensity ?? 0.85),
       0,
       2.5,
     ),
+    spotlightX: clamp(evaluateTrack(kf.spotlightX, time, base.spotlightX ?? 0), -12, 12),
+    spotlightY: clamp(evaluateTrack(kf.spotlightY, time, base.spotlightY ?? 1), -8, 8),
+    spotlightZ: clamp(base.spotlightZ ?? 8, 1.5, 22),
+    spotlightSoftness: clamp(base.spotlightSoftness ?? 55, 0, 100),
+    shadowEnabled: Boolean(base.shadowEnabled),
+    shadowIntensity: clamp(
+      evaluateTrack(kf.shadowIntensity, time, base.shadowIntensity ?? DEFAULT_LIGHTING_CONFIG.shadowIntensity ?? 48),
+      0,
+      100,
+    ),
+    shadowBlur: clamp(base.shadowBlur ?? DEFAULT_LIGHTING_CONFIG.shadowBlur ?? 35, 0, 100),
+    shadowDistance: clamp(base.shadowDistance ?? DEFAULT_LIGHTING_CONFIG.shadowDistance ?? 45, 0, 100),
+    shadowColor: base.shadowColor || DEFAULT_LIGHTING_CONFIG.shadowColor || '#050811',
   };
 }
 
@@ -419,10 +512,16 @@ export function evaluateCamera(
     x: evaluateTrack(kf.x, time, camera.x) + shakeX,
     y: evaluateTrack(kf.y, time, camera.y) + shakeY,
     z: clamp(evaluateTrack(kf.z, time, camera.z), 2.5, 40),
+    rotX: clamp(evaluateTrack(kf.rotX, time, camera.rotX ?? 0), -65, 65),
+    rotY: clamp(evaluateTrack(kf.rotY, time, camera.rotY ?? 0), -65, 65),
     targetX: evaluateTrack(kf.targetX, time, camera.targetX),
     targetY: evaluateTrack(kf.targetY, time, camera.targetY),
     targetZ: clamp(evaluateTrack(kf.targetZ, time, camera.targetZ ?? 0), -8, 8),
-    fov: clamp(evaluateTrack(kf.fov, time, camera.fov), 18, 95),
+    fov: clamp(evaluateTrack(kf.fov, time, camera.fov), 15, 105),
+    zoom: clamp(evaluateTrack(kf.zoom, time, camera.zoom ?? 100), 25, 400),
+    perspective: clamp(evaluateTrack(kf.perspective, time, camera.perspective ?? 100), 0, 200),
+    focusDistance: clamp(evaluateTrack(kf.focusDistance, time, camera.focusDistance ?? 10.6), 1, 35),
+    focusBlur: clamp(evaluateTrack(kf.focusBlur, time, camera.focusBlur ?? 0), 0, 100),
     roll: clamp(evaluateTrack(kf.roll, time, camera.roll ?? 0), -180, 180) + shakeRoll,
     shake: shakeAmount,
   };

@@ -326,3 +326,30 @@ test('computeScrubAutoScrollDelta triggers only near left/right timeline track e
   );
 });
 
+test('computeTimelinePinchZoom scales pxPerSec within bounds and anchors midpoint time', async () => {
+  const { computeTimelinePinchZoom } = await import('./timelineMath');
+  // Midpoint at clientX=304 => trackMidPx = 304 - 0 + 0 - 112 = 192px => time=2.0s @ 96px/s
+  const zoomed = computeTimelinePinchZoom({
+    startPxPerSec: 96,
+    startScrollLeft: 0,
+    startDistance: 100,
+    currentDistance: 150,
+    midClientX: 304,
+    scrollerLeft: 0,
+    labelColWidth: 112,
+  });
+  assert.equal(zoomed.pxPerSec, 144);
+  // 2.0s * 144 - (304 - 0 - 112) = 288 - 192 = 96
+  assert.equal(zoomed.scrollLeft, 96);
+
+  const clampedMax = computeTimelinePinchZoom({
+    startPxPerSec: 200,
+    startScrollLeft: 0,
+    startDistance: 100,
+    currentDistance: 300,
+    midClientX: 250,
+    scrollerLeft: 0,
+    labelColWidth: 112,
+  });
+  assert.equal(clampedMax.pxPerSec, 240);
+});

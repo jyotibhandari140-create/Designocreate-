@@ -1,17 +1,27 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Compass,
   Diamond,
+  Eye,
+  EyeOff,
   Layers,
+  Lock,
   RotateCcw,
   Scissors,
+  Settings2,
+  ShieldAlert,
   Shuffle,
   Sliders,
   Sparkles,
   Spline,
   Sun,
   Trash2,
+  Unlock,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import type { AlignAction } from '../engine/alignMath';
 import { BackgroundControls } from './BackgroundControls';
 import { CAMERA_MOTION_PRESETS } from '../engine/actions';
 import { evaluateCamera, evaluateLayer, findKeyframeAtTime } from '../engine/animation';
@@ -22,8 +32,12 @@ import {
   getMaxVideoTrimDuration,
 } from '../engine/timelineMath';
 import {
+  ASPECT_RATIO_PRESETS,
   CAMERA_PROPERTY_LABELS,
   PROPERTY_LABELS,
+  RESOLUTION_OPTIONS,
+  getResolutionDimensions,
+  type AspectRatio,
   type AudioLayer,
   type CameraAnimatableProperty,
   type CameraRig,
@@ -40,13 +54,15 @@ import {
   type LayerTransitionConfig,
   type LightingAnimatableProperty,
   type LightingConfig,
+  type ProjectAsset,
+  type ProjectAudioSettings,
+  type ProjectBackground,
+  type ResolutionPreset,
   type ShapeKind,
   type ShapeLayer,
   type TextLayer,
   type VideoEndBehavior,
   type VideoLayer,
-  type ProjectBackground,
-  type ProjectAsset,
 } from '../engine/types';
 import { moduleRegistry } from '../modules/registry';
 import { ActionsSection } from './ActionsSection';
@@ -55,6 +71,7 @@ import { EffectsSection } from './EffectsSection';
 import { LightingPanel } from './LightingPanel';
 import { MaskPanel } from './MaskPanel';
 import { MotionPathSection } from './MotionPathSection';
+import { PlacePanel } from './PlacePanel';
 import { StickmanControls } from './StickmanControls';
 import { TextStyleSection } from './TextStyleSection';
 import { TransitionsPanel } from './TransitionsPanel';
@@ -79,9 +96,30 @@ interface PropertiesPanelProps {
   assets?: ProjectAsset[];
   editingMotionPath?: boolean;
   allLayers?: Layer[];
+  selectedLayerIds?: string[];
+  projectName?: string;
+  aspectRatio?: AspectRatio;
+  resolution?: ResolutionPreset;
+  showSafeAreas?: boolean;
+  onToggleSafeAreas?: () => void;
+  onAlignAction?: (action: AlignAction) => void;
+  onResetPosition?: () => void;
+  onFitToCanvas?: () => void;
+  onToggleVisibility?: (layerId: string) => void;
+  onToggleLock?: (layerId: string) => void;
+  audioSettings?: ProjectAudioSettings;
+  onUpdateAudioSettings?: (patch: Partial<ProjectAudioSettings>) => void;
   onChangeBackground?: (bg: ProjectBackground, commit?: boolean) => void;
   onUploadBackgroundImage?: (file: File) => void;
-  onUpdateProjectMeta?: (patch: Partial<{ duration: number; fps: number; name: string }>) => void;
+  onUpdateProjectMeta?: (
+    patch: Partial<{
+      duration: number;
+      fps: number;
+      name: string;
+      aspectRatio: AspectRatio;
+      resolution: ResolutionPreset;
+    }>,
+  ) => void;
   onSelectLayer?: (layerId: string) => void;
   onUpdateTransition?: (layerId: string, patch: Partial<LayerTransitionConfig>) => void;
   onUpdateMask?: (layerId: string, patch: Partial<LayerMaskConfig>) => void;
@@ -272,6 +310,19 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onSeekTo,
   onExpandTextEditor,
   allLayers = [],
+  selectedLayerIds,
+  projectName = 'Untitled Project',
+  aspectRatio = '16:9',
+  resolution = '1080p',
+  showSafeAreas = false,
+  onToggleSafeAreas,
+  onAlignAction,
+  onResetPosition,
+  onFitToCanvas,
+  onToggleVisibility,
+  onToggleLock,
+  audioSettings,
+  onUpdateAudioSettings,
   onUpdateTransition,
   onUpdateMask,
   onPreviewTransition,
@@ -284,6 +335,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
 
   const evaluatedLayer = layer ? evaluateLayer(layer, currentTime) : null;
   const evaluatedCam = evaluateCamera(camera, currentTime);
+  const resolvedSelectedIds =
+    selectedLayerIds && selectedLayerIds.length > 0
+      ? selectedLayerIds
+      : layer
+        ? [layer.id]
+        : [];
+  const exportDimensions = getResolutionDimensions(aspectRatio, resolution);
 
   // Resolve active keyframe object for easing inspector
   let activeKf: Keyframe | null = null;
@@ -297,6 +355,22 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     }
   }
 
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const hasActiveKf = Boolean(activeKf && selectedKeyframe);
+  useLayoutEffect(() => {
+    if (!hasActiveKf) return;
+    const scrollEl = scrollBodyRef.current;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (!scrollEl || !activeEl || !scrollEl.contains(activeEl)) return;
+    const elRect = activeEl.getBoundingClientRect();
+    const containerRect = scrollEl.getBoundingClientRect();
+    if (elRect.bottom > containerRect.bottom - 8) {
+      scrollEl.scrollTop += elRect.bottom - (containerRect.bottom - 8);
+    } else if (elRect.top < containerRect.top + 8) {
+      scrollEl.scrollTop -= containerRect.top + 8 - elRect.top;
+    }
+  }, [hasActiveKf]);
+
   return (
     <aside
       aria-label="Properties inspector"
@@ -304,14 +378,14 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       className="h-full min-h-0 flex-1 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
     >
       <div className="px-2 pt-2 pb-1.5 border-b border-[#23314C] shrink-0">
-        <div className="grid grid-cols-3 sm:grid-cols-9 gap-0.5 p-0.5 bg-[#090D16] rounded-lg border border-[#23314C]">
+        <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-[#090D16] rounded-lg border border-[#23314C]">
           {(
             [
               { id: 'layer', label: 'Layer', icon: Sliders },
               { id: 'items', label: 'Items', icon: Layers },
               { id: 'camera', label: 'Cam', icon: Camera },
-              { id: 'place', label: 'Place', icon: Sun },
-              { id: 'adjust', label: 'Adjust', icon: Sliders },
+              { id: 'place', label: 'Place', icon: Compass },
+              { id: 'adjust', label: 'Adjust', icon: Settings2 },
               { id: 'light', label: 'Light', icon: Sun },
               { id: 'fx', label: 'FX', icon: Sparkles },
               { id: 'trans', label: 'Trans', icon: Shuffle },
@@ -324,64 +398,24 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               data-testid={`prop-tab-${id}`}
               onClick={() => setTab(id)}
               aria-pressed={tab === id}
-              className={`h-7 rounded text-[10px] font-medium inline-flex items-center justify-center gap-0.5 transition-colors ${
+              className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-1 transition-colors ${
                 tab === id
                   ? 'bg-[#182338] text-[#23E2B8]'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7]'
               }`}
             >
-              <Icon className="w-2.5 h-2.5 shrink-0" />
-              <span>{label}</span>
+              <Icon className="w-3 h-3 shrink-0" />
+              <span className="truncate">{label}</span>
             </button>
           ))}
         </div>
       </div>
 
       <div
+        ref={scrollBodyRef}
         data-testid="properties-scroll-body"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3 py-3 pb-6 space-y-5"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3 py-3 pb-10 space-y-5"
       >
-        {/* Selected Keyframe Easing Editor */}
-        {activeKf && selectedKeyframe && (
-          <section className="rounded-lg bg-[#121A2B] border border-[#F59E22]/45 p-2.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#F59E22]">
-                <Diamond className="w-3 h-3 fill-current" />
-                <span>
-                  {selectedKeyframe.target === 'camera'
-                    ? CAMERA_PROPERTY_LABELS[selectedKeyframe.property as CameraAnimatableProperty]
-                    : PROPERTY_LABELS[selectedKeyframe.property as LayerAnimatableProperty]}{' '}
-                  · {activeKf.time.toFixed(2)}s
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onDeleteKeyframe(selectedKeyframe)}
-                aria-label="Delete selected keyframe"
-                className="p-1 rounded text-[#93A3BD] hover:text-[#EF4444] hover:bg-[#182338]"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <label className="block space-y-1">
-              <span className="text-[11px] text-[#93A3BD]">Easing Curve</span>
-              <select
-                aria-label="Keyframe easing"
-                value={activeKf.easing}
-                onChange={(e) =>
-                  onUpdateKeyframeEasing(selectedKeyframe, e.target.value as EasingType)
-                }
-                className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
-              >
-                {EASING_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </section>
-        )}
 
         {tab === 'trans' ? (
           <TransitionsPanel
@@ -396,72 +430,352 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             onUpdateMask={(layerId, patch) => onUpdateMask?.(layerId, patch)}
           />
         ) : tab === 'items' ? (
-          <div className="space-y-3">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Shot Items & Elements ({allLayers.length})</h2>
+          <section data-testid="prop-section-items" className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">
+                Shot Items &amp; Elements ({allLayers.length})
+              </h2>
+              {layer && (
+                <span className="text-[10px] font-mono text-[#23E2B8] truncate max-w-[110px]">
+                  {layer.name}
+                </span>
+              )}
+            </div>
+
             {allLayers.length === 0 ? (
-              <p className="text-xs text-[#64748B] py-6 text-center">No items in this shot yet.</p>
+              <div className="py-8 px-3 rounded-xl bg-[#090D16] border border-[#23314C] text-center space-y-1.5">
+                <p className="text-xs font-medium text-[#EEF2F7]">No items in this shot yet</p>
+                <p className="text-[11px] text-[#64748B]">
+                  Add media, objects, text, or people to see and inspect shot items here.
+                </p>
+              </div>
             ) : (
               <div className="space-y-1.5">
-                {[...allLayers].reverse().map((l) => {
-                  const isSelected = l.id === layer?.id;
+                {[...allLayers].reverse().map((item) => {
+                  const isSelected =
+                    item.id === layer?.id || resolvedSelectedIds.includes(item.id);
                   return (
-                    <button
-                      key={l.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectLayer?.(l.id);
-                        setTab('layer');
-                      }}
-                      className={`w-full p-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                    <div
+                      key={item.id}
+                      data-testid={`prop-item-row-${item.id}`}
+                      className={`rounded-lg border transition-colors ${
                         isSelected
                           ? 'bg-[#182338] border-[#23E2B8]/70 text-[#EEF2F7]'
-                          : 'bg-[#121A2B] border-[#23314C] hover:border-[#23E2B8]/50 text-[#CBD5E1]'
+                          : 'bg-[#121A2B] border-[#23314C] hover:border-[#23E2B8]/45 text-[#CBD5E1]'
                       }`}
                     >
-                      <span className="text-xs font-medium truncate">{l.name}</span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#090D16] text-[#93A3BD] capitalize">
-                        {l.type}
-                      </span>
-                    </button>
+                      <div className="flex items-center gap-1.5 p-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onSelectLayer?.(item.id)}
+                          className="flex-1 min-w-0 text-left px-1 py-0.5 rounded"
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs font-medium truncate">{item.name}</span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#090D16] text-[#93A3BD] capitalize shrink-0">
+                              {item.type}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono text-[#8194B2]">
+                            <span>
+                              {item.inPoint.toFixed(1)}s – {item.outPoint.toFixed(1)}s
+                            </span>
+                            {item.type !== 'audio' && (
+                              <span>· Z {item.transform.z.toFixed(1)}</span>
+                            )}
+                          </div>
+                        </button>
+                        {onToggleVisibility && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleVisibility(item.id)}
+                            aria-label={item.visible ? `Hide ${item.name}` : `Show ${item.name}`}
+                            title={item.visible ? 'Hide item' : 'Show item'}
+                            className="w-7 h-7 rounded inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#090D16] shrink-0"
+                          >
+                            {item.visible ? (
+                              <Eye className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5 text-[#F59E22]" />
+                            )}
+                          </button>
+                        )}
+                        {onToggleLock && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleLock(item.id)}
+                            aria-label={item.locked ? `Unlock ${item.name}` : `Lock ${item.name}`}
+                            title={item.locked ? 'Unlock item' : 'Lock item'}
+                            className="w-7 h-7 rounded inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#090D16] shrink-0"
+                          >
+                            {item.locked ? (
+                              <Lock className="w-3.5 h-3.5 text-[#F59E22]" />
+                            ) : (
+                              <Unlock className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   );
                 })}
               </div>
             )}
-          </div>
+
+            {layer && evaluatedLayer && (
+              <div
+                data-testid="prop-selected-item-card"
+                className="p-3 rounded-xl bg-[#090D16] border border-[#23314C] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#EEF2F7] truncate">
+                    Selected: {layer.name}
+                  </span>
+                  <span className="text-[10px] font-mono text-[#23E2B8] capitalize shrink-0">
+                    {layer.type}
+                  </span>
+                </div>
+                {layer.type !== 'audio' && (
+                  <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono text-[#93A3BD]">
+                    <div className="px-2 py-1 rounded bg-[#121A2B] border border-[#1E2B44]">
+                      <span className="block text-[9px] text-[#64748B]">Pos</span>
+                      <span className="text-[#EEF2F7]">
+                        {evaluatedLayer.transform.x.toFixed(1)}, {evaluatedLayer.transform.y.toFixed(1)}
+                      </span>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-[#121A2B] border border-[#1E2B44]">
+                      <span className="block text-[9px] text-[#64748B]">Scale</span>
+                      <span className="text-[#EEF2F7]">
+                        {Math.round(evaluatedLayer.transform.scale)}%
+                      </span>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-[#121A2B] border border-[#1E2B44]">
+                      <span className="block text-[9px] text-[#64748B]">Opacity</span>
+                      <span className="text-[#EEF2F7]">
+                        {Math.round(evaluatedLayer.transform.opacity)}%
+                      </span>
+                    </div>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="items-open-layer-btn"
+                    onClick={() => setTab('layer')}
+                    className="h-7 px-2 rounded-md bg-[#182338] hover:bg-[#223250] border border-[#23E2B8]/40 text-[10px] font-medium text-[#23E2B8] transition-colors"
+                  >
+                    Transform &amp; Content
+                  </button>
+                  {layer.type !== 'audio' && (
+                    <button
+                      type="button"
+                      data-testid="items-open-place-btn"
+                      onClick={() => setTab('place')}
+                      className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] transition-colors"
+                    >
+                      Place &amp; Align
+                    </button>
+                  )}
+                  {layer.type !== 'audio' && (
+                    <button
+                      type="button"
+                      data-testid="items-open-fx-btn"
+                      onClick={() => setTab('fx')}
+                      className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] transition-colors"
+                    >
+                      FX &amp; Color
+                    </button>
+                  )}
+                  {layer.type !== 'audio' && (
+                    <button
+                      type="button"
+                      data-testid="items-open-trans-btn"
+                      onClick={() => setTab('trans')}
+                      className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] transition-colors"
+                    >
+                      Transitions
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
         ) : tab === 'place' ? (
-          <div className="space-y-4">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Environment & Place</h2>
-            <BackgroundControls
-              background={background ?? { type: 'gradient', colorA: '#0E1422', colorB: '#1E2B44', angle: 135 }}
-              assets={assets}
-              onChange={(bg, commit) => onChangeBackground?.(bg, commit)}
-              onUploadBackgroundImage={onUploadBackgroundImage}
-            />
-          </div>
+          <section data-testid="prop-section-place" className="space-y-4">
+            <div className="space-y-2 pb-3 border-b border-[#23314C]">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">Environment &amp; Background</h2>
+              <BackgroundControls
+                background={
+                  background ?? { type: 'gradient', colorA: '#0E1422', colorB: '#1E2B44', angle: 135 }
+                }
+                assets={assets}
+                onChange={(bg, commit) => onChangeBackground?.(bg, commit)}
+                onUploadBackgroundImage={onUploadBackgroundImage}
+              />
+            </div>
+
+            {onAlignAction && (
+              <div className="space-y-2 pb-3 border-b border-[#23314C]">
+                <PlacePanel
+                  selectedLayerIds={resolvedSelectedIds}
+                  layers={allLayers}
+                  aspectRatio={aspectRatio}
+                  showSafeAreas={showSafeAreas}
+                  onToggleSafeAreas={onToggleSafeAreas}
+                  onAlignAction={onAlignAction}
+                  onResetPosition={onResetPosition}
+                  onFitToCanvas={onFitToCanvas}
+                />
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#93A3BD]">Composition Framing</h3>
+                <span className="text-[10px] font-mono text-[#8194B2]">
+                  {exportDimensions.width} × {exportDimensions.height}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#090D16] border border-[#23314C]">
+                {(['16:9', '9:16', '1:1'] as AspectRatio[]).map((ratio) => (
+                  <button
+                    key={ratio}
+                    type="button"
+                    data-testid={`place-ratio-${ratio}`}
+                    aria-pressed={aspectRatio === ratio}
+                    onClick={() => onUpdateProjectMeta?.({ aspectRatio: ratio })}
+                    className={`h-7 rounded text-[11px] font-medium transition-colors ${
+                      aspectRatio === ratio
+                        ? 'bg-[#182338] text-[#23E2B8]'
+                        : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                    }`}
+                  >
+                    {ASPECT_RATIO_PRESETS[ratio].shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
         ) : tab === 'adjust' ? (
-          <div className="space-y-4">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Adjust Shot Settings</h2>
-            <div className="space-y-3">
+          <section data-testid="prop-section-adjust" className="space-y-4">
+            <h2 className="text-xs font-semibold text-[#93A3BD]">Adjust Shot</h2>
+
+            <div className="space-y-3 pb-3 border-b border-[#23314C]">
               <label className="block space-y-1">
-                <span className="text-[11px] text-[#93A3BD]">Shot Duration (seconds)</span>
+                <span className="text-[11px] text-[#93A3BD]">Shot Name</span>
+                <input
+                  type="text"
+                  data-testid="adjust-shot-name"
+                  aria-label="Shot name"
+                  value={projectName}
+                  onChange={(e) => onUpdateProjectMeta?.({ name: e.target.value })}
+                  className="w-full h-8 px-2.5 rounded-md bg-[#090D16] border border-[#23314C] text-xs font-medium text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
+                />
+              </label>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-[#93A3BD]">Shot Duration (s)</span>
+                  <span className="text-[10px] font-mono tabular-nums text-[#23E2B8]">
+                    {formatTimecode(duration, fps)}
+                  </span>
+                </div>
                 <input
                   type="number"
+                  data-testid="adjust-shot-duration"
+                  aria-label="Shot duration in seconds"
                   min={1}
-                  max={60}
+                  max={MAX_COMPOSITION_DURATION}
                   step={0.5}
                   value={duration}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     if (Number.isFinite(val) && onUpdateProjectMeta) {
-                      onUpdateProjectMeta({ duration: Math.max(1, Math.min(60, val)) });
+                      onUpdateProjectMeta({
+                        duration: Math.max(1, Math.min(MAX_COMPOSITION_DURATION, val)),
+                      });
                     }
                   }}
-                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs font-mono text-[#EEF2F7]"
+                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs font-mono tabular-nums text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
                 />
+                <div className="grid grid-cols-5 gap-1">
+                  {[5, 10, 15, 30, 60].map((presetSec) => (
+                    <button
+                      key={presetSec}
+                      type="button"
+                      data-testid={`adjust-duration-preset-${presetSec}`}
+                      onClick={() => onUpdateProjectMeta?.({ duration: presetSec })}
+                      className={`h-6 rounded text-[10px] font-mono border transition-colors ${
+                        Math.abs(duration - presetSec) < 0.05
+                          ? 'bg-[#182338] border-[#23E2B8] text-[#23E2B8]'
+                          : 'bg-[#090D16] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
+                      }`}
+                    >
+                      {presetSec}s
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-[#8194B2]">
+                  Changing shot duration preserves all existing keyframes cleanly.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3 pb-3 border-b border-[#23314C]">
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[#93A3BD] block">Composition Framing</span>
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#090D16] border border-[#23314C]">
+                  {(['16:9', '9:16', '1:1'] as AspectRatio[]).map((ratio) => (
+                    <button
+                      key={ratio}
+                      type="button"
+                      data-testid={`adjust-ratio-${ratio}`}
+                      aria-pressed={aspectRatio === ratio}
+                      onClick={() => onUpdateProjectMeta?.({ aspectRatio: ratio })}
+                      className={`h-7 rounded text-[11px] font-medium transition-colors ${
+                        aspectRatio === ratio
+                          ? 'bg-[#182338] text-[#23E2B8]'
+                          : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                      }`}
+                    >
+                      {ASPECT_RATIO_PRESETS[ratio].shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-[#93A3BD]">Resolution</span>
+                  <span
+                    data-testid="adjust-resolution-dims"
+                    className="text-[10px] font-mono tabular-nums text-[#23E2B8]"
+                  >
+                    {exportDimensions.width} × {exportDimensions.height} px
+                  </span>
+                </div>
+                <select
+                  data-testid="adjust-shot-resolution"
+                  aria-label="Shot resolution"
+                  value={resolution}
+                  onChange={(e) =>
+                    onUpdateProjectMeta?.({ resolution: e.target.value as ResolutionPreset })
+                  }
+                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
+                >
+                  {RESOLUTION_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </label>
+
               <label className="block space-y-1">
                 <span className="text-[11px] text-[#93A3BD]">Frame Rate (FPS)</span>
                 <select
+                  data-testid="adjust-shot-fps"
+                  aria-label="Shot frame rate"
                   value={fps}
                   onChange={(e) => {
                     const val = Number(e.target.value);
@@ -469,15 +783,109 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       onUpdateProjectMeta({ fps: val });
                     }
                   }}
-                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7]"
+                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
                 >
+                  <option value={20}>20 fps (Compact)</option>
                   <option value={24}>24 fps (Cinematic)</option>
+                  <option value={25}>25 fps (PAL)</option>
                   <option value={30}>30 fps (Standard)</option>
+                  <option value={48}>48 fps (High Frame)</option>
                   <option value={60}>60 fps (Smooth Motion)</option>
                 </select>
               </label>
             </div>
-          </div>
+
+            <div className="space-y-2.5">
+              {onToggleSafeAreas && (
+                <div className="p-2.5 rounded-xl bg-[#090D16] border border-[#23314C] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ShieldAlert className="w-4 h-4 text-[#F59E22] shrink-0" />
+                    <div className="min-w-0">
+                      <span className="text-[11px] font-medium text-[#EEF2F7] block">
+                        Safe Framing Guides
+                      </span>
+                      <span className="text-[10px] text-[#8194B2] block truncate">
+                        Action 90% · Title 80%
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="adjust-safe-areas-btn"
+                    onClick={onToggleSafeAreas}
+                    className={`h-7 px-2.5 rounded-md text-[10px] font-medium border shrink-0 transition-colors ${
+                      showSafeAreas
+                        ? 'bg-[#F59E22]/15 border-[#F59E22] text-[#F59E22]'
+                        : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
+                    }`}
+                  >
+                    {showSafeAreas ? 'On' : 'Off'}
+                  </button>
+                </div>
+              )}
+
+              {audioSettings && onUpdateAudioSettings && (
+                <div className="p-2.5 rounded-xl bg-[#090D16] border border-[#23314C] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#EEF2F7] inline-flex items-center gap-1.5">
+                      {audioSettings.masterMuted ? (
+                        <VolumeX className="w-3.5 h-3.5 text-[#EF4444]" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 text-[#23E2B8]" />
+                      )}
+                      <span>Master Shot Audio</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="adjust-master-mute-btn"
+                      onClick={() =>
+                        onUpdateAudioSettings({ masterMuted: !audioSettings.masterMuted })
+                      }
+                      className={`h-6 px-2 rounded text-[10px] font-medium border ${
+                        audioSettings.masterMuted
+                          ? 'bg-[#EF4444]/15 border-[#EF4444]/60 text-[#EF4444]'
+                          : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD]'
+                      }`}
+                    >
+                      {audioSettings.masterMuted ? 'Muted' : `${audioSettings.masterVolume}%`}
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Master shot volume"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={audioSettings.masterVolume}
+                    disabled={audioSettings.masterMuted}
+                    onChange={(e) =>
+                      onUpdateAudioSettings({ masterVolume: Number(e.target.value) })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              )}
+
+              {onSeekTo && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSeekTo(0)}
+                    className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1]"
+                  >
+                    Playhead to Start
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSeekTo(duration)}
+                    className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1]"
+                  >
+                    Playhead to End
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
         ) : tab === 'light' ? (
           <LightingPanel
             lighting={lighting}
@@ -984,6 +1392,51 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </>
         )}
       </div>
+
+      {/* Selected Keyframe Easing Docked Bar (outside scroll container so adding keyframes never shifts sliders) */}
+      {activeKf && selectedKeyframe && (
+        <section
+          data-testid="selected-keyframe-inspector"
+          className="shrink-0 border-t border-[#F59E22]/40 bg-[#121A2B] px-3 py-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F59E22] min-w-0">
+              <Diamond className="w-3 h-3 fill-current shrink-0" />
+              <span className="truncate">
+                {selectedKeyframe.target === 'camera'
+                  ? CAMERA_PROPERTY_LABELS[selectedKeyframe.property as CameraAnimatableProperty]
+                  : PROPERTY_LABELS[selectedKeyframe.property as LayerAnimatableProperty]}{' '}
+                · {activeKf.time.toFixed(2)}s
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onDeleteKeyframe(selectedKeyframe)}
+              aria-label="Delete selected keyframe"
+              className="p-1 rounded text-[#93A3BD] hover:text-[#EF4444] hover:bg-[#182338] shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <label className="flex items-center gap-2">
+            <span className="text-[11px] text-[#93A3BD] shrink-0">Easing</span>
+            <select
+              aria-label="Keyframe easing"
+              value={activeKf.easing}
+              onChange={(e) =>
+                onUpdateKeyframeEasing(selectedKeyframe, e.target.value as EasingType)
+              }
+              className="flex-1 min-w-0 h-7 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
+            >
+              {EASING_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      )}
     </aside>
   );
 };

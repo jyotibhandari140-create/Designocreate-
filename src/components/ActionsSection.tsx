@@ -12,6 +12,7 @@ interface ActionsSectionProps {
     duration: number;
     intensity: number;
     easing: EasingType;
+    motionBlur?: boolean;
   }) => void;
   onReverseKeyframes: () => void;
   onCenterLayer: () => void;
@@ -30,6 +31,7 @@ export const ActionsSection: React.FC<ActionsSectionProps> = ({
   const [intensity, setIntensity] = useState(1.0);
   const [easing, setEasing] = useState<EasingType>('easeInOut');
   const [startMode, setStartMode] = useState<'in' | 'playhead' | 'out'>('playhead');
+  const [motionBlur, setMotionBlur] = useState(false);
 
   const items = ANIMATION_ACTIONS.filter((a) => a.category === category);
   const hasAnyKeys =
@@ -121,9 +123,22 @@ export const ActionsSection: React.FC<ActionsSectionProps> = ({
             <option value="easeInOut">Ease In/Out</option>
             <option value="easeOut">Ease Out</option>
             <option value="easeIn">Ease In</option>
+            <option value="bezier">Smooth Bezier</option>
+            <option value="hold">Hold / Step</option>
             <option value="linear">Linear</option>
           </select>
         </div>
+
+        <label className="inline-flex items-center gap-1.5 text-[10px] text-[#D6E0F0] cursor-pointer pt-0.5">
+          <input
+            type="checkbox"
+            data-testid="action-motion-blur-toggle"
+            checked={motionBlur}
+            onChange={(e) => setMotionBlur(e.target.checked)}
+            className="accent-[#23E2B8]"
+          />
+          <span>Add Motion Blur Trail</span>
+        </label>
       </div>
 
       {/* Action buttons */}
@@ -135,7 +150,7 @@ export const ActionsSection: React.FC<ActionsSectionProps> = ({
             data-testid={`action-btn-${action.id}`}
             title={action.description}
             onClick={() =>
-              onApplyAction({ actionId: action.id, startMode, duration, intensity, easing })
+              onApplyAction({ actionId: action.id, startMode, duration, intensity, easing, motionBlur })
             }
             className="h-8 px-1.5 rounded-md bg-[#121A2B] border border-[#23314C] hover:border-[#23E2B8] hover:text-[#23E2B8] text-[10px] font-medium text-[#EEF2F7] transition-colors truncate"
           >

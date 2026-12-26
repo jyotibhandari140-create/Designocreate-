@@ -2201,15 +2201,32 @@ export default function App() {
     showToast(`Timeline frame rate set to ${safeFps} fps`);
   };
 
-  const handleUpdateProjectMeta = (patch: Partial<{ duration: number; fps: number; name: string }>) => {
+  const handleUpdateProjectMeta = (
+    patch: Partial<{
+      duration: number;
+      fps: number;
+      name: string;
+      aspectRatio: AspectRatio;
+      resolution: ResolutionPreset;
+    }>,
+  ) => {
     if (patch.duration !== undefined) {
       handleChangeDuration(patch.duration);
     }
     if (patch.fps !== undefined) {
       handleChangeFps(patch.fps);
     }
-    if (patch.name !== undefined) {
-      commitProject((p) => ({ ...p, name: patch.name! }));
+    if (
+      patch.name !== undefined ||
+      patch.aspectRatio !== undefined ||
+      patch.resolution !== undefined
+    ) {
+      commitProject((p) => ({
+        ...p,
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.aspectRatio !== undefined ? { aspectRatio: patch.aspectRatio } : {}),
+        ...(patch.resolution !== undefined ? { resolution: patch.resolution } : {}),
+      }));
     }
   };
 
@@ -3879,6 +3896,25 @@ export default function App() {
                 assets={project.assets}
                 editingMotionPath={editingMotionPath}
                 allLayers={project.layers}
+                selectedLayerIds={
+                  selectedLayerIds.length
+                    ? selectedLayerIds
+                    : selectedLayerId
+                      ? [selectedLayerId]
+                      : []
+                }
+                projectName={project.name}
+                aspectRatio={project.aspectRatio}
+                resolution={project.resolution ?? '1080p'}
+                showSafeAreas={showSafeAreas}
+                onToggleSafeAreas={() => setShowSafeAreas((v) => !v)}
+                onAlignAction={handleAlignAction}
+                onResetPosition={handleResetLayerPosition}
+                onFitToCanvas={handleFitLayerToCanvas}
+                onToggleVisibility={handleToggleVisibility}
+                onToggleLock={handleToggleLock}
+                audioSettings={project.audioSettings}
+                onUpdateAudioSettings={handleUpdateProjectAudioSettings}
                 onChangeBackground={handleChangeBackground}
                 onUploadBackgroundImage={handleUploadBackgroundImage}
                 onUpdateProjectMeta={handleUpdateProjectMeta}
@@ -4037,7 +4073,9 @@ export default function App() {
           assets={project.assets}
           background={project.background}
           camera={project.camera}
+          projectName={project.name}
           aspectRatio={project.aspectRatio}
+          resolution={project.resolution ?? '1080p'}
           duration={project.duration}
           fps={project.fps}
           currentTime={currentTime}
@@ -4126,6 +4164,16 @@ export default function App() {
           onUpdateKeyframeEasing={handleUpdateKeyframeEasing}
           onDeleteKeyframe={handleDeleteKeyframe}
           onChangeBackground={handleChangeBackground}
+          onUpdateProjectMeta={handleUpdateProjectMeta}
+          onUpdateTransition={handleUpdateLayerTransition}
+          onUpdateMask={handleUpdateLayerMask}
+          showSafeAreas={showSafeAreas}
+          onToggleSafeAreas={() => setShowSafeAreas((v) => !v)}
+          onAlignAction={handleAlignAction}
+          onResetPosition={handleResetLayerPosition}
+          onFitToCanvas={handleFitLayerToCanvas}
+          audioSettings={project.audioSettings}
+          onUpdateAudioSettings={handleUpdateProjectAudioSettings}
           onTogglePlay={() => setIsPlaying((p) => !p)}
           onAddKeyframeAtPlayhead={handleAddKeyframeAtPlayhead}
           onJumpKeyframe={handleJumpKeyframe}

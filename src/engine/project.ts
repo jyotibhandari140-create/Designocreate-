@@ -105,12 +105,21 @@ export function validateProject(raw: unknown): { ok: true; project: Project } | 
       x: typeof camRaw.x === 'number' ? camRaw.x : 0,
       y: typeof camRaw.y === 'number' ? camRaw.y : 0,
       z: typeof camRaw.z === 'number' ? camRaw.z : 11.2,
+      ...(typeof camRaw.rotX === 'number' ? { rotX: camRaw.rotX } : {}),
+      ...(typeof camRaw.rotY === 'number' ? { rotY: camRaw.rotY } : {}),
       targetX: typeof camRaw.targetX === 'number' ? camRaw.targetX : 0,
       targetY: typeof camRaw.targetY === 'number' ? camRaw.targetY : 0,
       ...(typeof camRaw.targetZ === 'number' ? { targetZ: camRaw.targetZ } : {}),
       fov: typeof camRaw.fov === 'number' ? camRaw.fov : 44,
+      ...(typeof camRaw.zoom === 'number' ? { zoom: camRaw.zoom } : {}),
+      ...(typeof camRaw.perspective === 'number' ? { perspective: camRaw.perspective } : {}),
+      ...(typeof camRaw.focusDistance === 'number' ? { focusDistance: camRaw.focusDistance } : {}),
+      ...(typeof camRaw.focusBlur === 'number' ? { focusBlur: camRaw.focusBlur } : {}),
       ...(typeof camRaw.roll === 'number' ? { roll: camRaw.roll } : {}),
       ...(typeof camRaw.shake === 'number' ? { shake: camRaw.shake } : {}),
+      ...(camRaw.cameraMove && typeof camRaw.cameraMove === 'object'
+        ? { cameraMove: camRaw.cameraMove as Project['camera']['cameraMove'] }
+        : {}),
       keyframes:
         camRaw.keyframes && typeof camRaw.keyframes === 'object'
           ? (camRaw.keyframes as Project['camera']['keyframes'])

@@ -23,7 +23,9 @@ import {
   getStageWorldBounds,
 } from './alignMath';
 import { filterRecipes, MOTION_RECIPES } from './recipes';
-import { createShapeLayer, createTextLayer } from './samples';
+import { createShapeLayer, createStarterProject, createTextLayer } from './samples';
+import { extendCompositionDurationNonDestructive } from './timelineMath';
+import { getResolutionDimensions } from './types';
 
 test('transitions: evaluation accurately handles in-point entrance, mid-span, and out-point exit', () => {
   const layer = createShapeLayer('roundedRect', {
@@ -210,4 +212,18 @@ test('recipes: catalog provides recipes across all categories and applies keyfra
   assert.ok(applied.keyframes.scale?.length && applied.keyframes.scale.length >= 3);
   assert.ok(applied.keyframes.opacity?.length && applied.keyframes.opacity.length >= 2);
   assert.equal(applied.effects?.glowColor, '#23E2B8');
+});
+
+test('adjustShot: resolution dimensions and non-destructive duration adjustments preserve layer keyframes', () => {
+  assert.deepEqual(getResolutionDimensions('16:9', '1080p'), { width: 1920, height: 1080 });
+  assert.deepEqual(getResolutionDimensions('9:16', '720p'), { width: 720, height: 1280 });
+  assert.deepEqual(getResolutionDimensions('1:1', '4K'), { width: 2160, height: 2160 });
+
+  const starter = createStarterProject();
+  const originalFirstLayerOut = starter.layers[0]?.outPoint;
+  const originalKeyframeCount = starter.layers[0]?.keyframes.x?.length ?? 0;
+  const extended = extendCompositionDurationNonDestructive(starter, 45);
+  assert.equal(extended.duration, 45);
+  assert.equal(extended.layers[0]?.outPoint, originalFirstLayerOut);
+  assert.equal(extended.layers[0]?.keyframes.x?.length ?? 0, originalKeyframeCount);
 });

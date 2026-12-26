@@ -314,6 +314,33 @@ export const MotionPathOverlay: React.FC<MotionPathOverlayProps> = ({
             <Trash2 className="w-3 h-3 text-[#EF4444]" />
             <span>Del</span>
           </button>
+          {selectedPointId && (() => {
+            const sp = motionPath.path.points.find((p) => p.id === selectedPointId);
+            if (!sp) return null;
+            const isSmooth = Math.hypot(sp.inX, sp.inY) > 0.03 || Math.hypot(sp.outX, sp.outY) > 0.03;
+            return (
+              <button
+                type="button"
+                data-testid="motion-path-point-smooth-toggle"
+                onClick={() => {
+                  const nextPath = {
+                    ...motionPath.path,
+                    points: motionPath.path.points.map((pt) =>
+                      pt.id === sp.id
+                        ? isSmooth
+                          ? { ...pt, inX: 0, inY: 0, outX: 0, outY: 0 }
+                          : { ...pt, inX: -0.75, inY: 0, outX: 0.75, outY: 0 }
+                        : pt,
+                    ),
+                  };
+                  onUpdateMotionPath({ path: nextPath }, true);
+                }}
+                className="h-6 px-2 rounded bg-[#182338] hover:bg-[#223250] text-[11px]"
+              >
+                {isSmooth ? 'Corner' : 'Smooth'}
+              </button>
+            );
+          })()}
           <button
             type="button"
             onClick={onExitEdit}

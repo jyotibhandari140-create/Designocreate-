@@ -40,6 +40,8 @@ const TEXT_ANIM_OPTIONS: { id: TextAnimationType; label: string }[] = [
   { id: 'fadeByWord', label: 'Fade Words' },
   { id: 'fadeByChar', label: 'Fade Chars' },
   { id: 'slideUpChars', label: 'Slide Up Chars' },
+  { id: 'slideDownChars', label: 'Slide Down Chars' },
+  { id: 'zoomInChars', label: 'Zoom In Chars' },
   { id: 'wave', label: 'Wave Float' },
   { id: 'bounceChars', label: 'Bounce In' },
   { id: 'scramble', label: 'Scramble Decode' },
@@ -671,16 +673,32 @@ export const TextStyleSection: React.FC<TextStyleSectionProps> = ({ content, onC
                   className="w-full h-1 accent-[#F59E22]"
                 />
               </label>
-              <label className="inline-flex items-center gap-1.5 text-[10px] text-[#D6E0F0] self-end pb-0.5 cursor-pointer">
+              <label className="space-y-0.5 text-[10px] text-[#93A3BD]">
+                <span>Stagger {(anim.stagger ?? 0.06).toFixed(2)}s</span>
                 <input
-                  type="checkbox"
-                  checked={anim.loop}
-                  onChange={(e) => patchAnim({ loop: e.target.checked }, true)}
-                  className="accent-[#F59E22]"
+                  type="range"
+                  data-testid="text-anim-stagger"
+                  min={0.01}
+                  max={0.22}
+                  step={0.01}
+                  value={anim.stagger ?? 0.06}
+                  onChange={(e) => patchAnim({ stagger: Number(e.target.value) }, false)}
+                  onPointerUp={(e) =>
+                    patchAnim({ stagger: Number((e.target as HTMLInputElement).value) }, true)
+                  }
+                  className="w-full h-1 accent-[#F59E22]"
                 />
-                <span>Loop</span>
               </label>
             </div>
+            <label className="inline-flex items-center gap-1.5 text-[10px] text-[#D6E0F0] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={anim.loop}
+                onChange={(e) => patchAnim({ loop: e.target.checked }, true)}
+                className="accent-[#F59E22]"
+              />
+              <span>Loop Animation</span>
+            </label>
           </div>
         )}
       </div>

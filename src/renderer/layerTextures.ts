@@ -491,7 +491,7 @@ export function buildTextLayerTexture(
     ctx.restore();
   };
 
-  const staggerFrac = Math.min(0.65, Math.max(0.04, (anim?.stagger ?? 0.06) / animDur));
+  const staggerFrac = Math.min(0.82, Math.max(0.08, 0.15 + (anim?.stagger ?? 0.06) * 4.5));
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -520,8 +520,9 @@ export function buildTextLayerTexture(
       let cursor = x;
       for (let wi = 0; wi < words.length; wi++) {
         const word = words[wi];
-        const wStart = (globalWordIdx / totalWords) * (1 - staggerFrac);
-        const wp = Math.max(0, Math.min(1, (animProgress - wStart) / Math.max(0.18, staggerFrac)));
+        const wStart = (globalWordIdx / Math.max(1, totalWords)) * staggerFrac;
+        const wWin = Math.max(0.18, 1 - staggerFrac);
+        const wp = Math.max(0, Math.min(1, (animProgress - wStart) / wWin));
         const eased = 1 - Math.pow(1 - wp, 3);
         const wordAlpha = eased;
         const wordOffset = (1 - eased) * fontSize * 0.14 * animIntensity;
@@ -545,29 +546,39 @@ export function buildTextLayerTexture(
       const typewriterCutoff =
         hasAnim && anim?.type === 'typewriter' ? Math.floor(animProgress * (totalChars + 0.5)) : totalChars;
       let wordBoundaryExtra = 0;
+      const charWin = Math.max(0.16, 1 - staggerFrac);
 
       for (let ci = 0; ci < line.length; ci++) {
         const ch = line[ci];
         let glyphToDraw = ch;
         let chAlpha = 1;
         let chYOff = 0;
+        let chScale = 1;
 
         if (hasAnim && anim) {
+          const cRatio = globalCharIdx / Math.max(1, totalChars - 1);
+          const cStart = cRatio * staggerFrac;
+          const cp = Math.max(0, Math.min(1, (animProgress - cStart) / charWin));
+
           if (anim.type === 'typewriter') {
             chAlpha = globalCharIdx < typewriterCutoff ? 1 : 0;
           } else if (anim.type === 'fadeByChar') {
-            const cStart = (globalCharIdx / totalChars) * 0.7;
-            const cp = Math.max(0, Math.min(1, (animProgress - cStart) / 0.3));
             chAlpha = cp * cp * (3 - 2 * cp);
           } else if (anim.type === 'slideUpChars') {
-            const cStart = (globalCharIdx / totalChars) * 0.65;
-            const cp = Math.max(0, Math.min(1, (animProgress - cStart) / 0.35));
             const eased = 1 - Math.pow(1 - cp, 3);
             chAlpha = eased;
             chYOff = (1 - eased) * fontSize * 0.55 * animIntensity;
+          } else if (anim.type === 'slideDownChars') {
+            const eased = 1 - Math.pow(1 - cp, 3);
+            chAlpha = eased;
+            chYOff = -(1 - eased) * fontSize * 0.55 * animIntensity;
+          } else if (anim.type === 'zoomInChars') {
+            const c1 = 1.65 * animIntensity;
+            const c3 = c1 + 1;
+            const back = 1 + c3 * Math.pow(cp - 1, 3) + c1 * Math.pow(cp - 1, 2);
+            chAlpha = Math.min(1, cp * 2.2);
+            chScale = Math.max(0.15, back);
           } else if (anim.type === 'bounceChars') {
-            const cStart = (globalCharIdx / totalChars) * 0.6;
-            const cp = Math.max(0, Math.min(1, (animProgress - cStart) / 0.4));
             const c1 = 1.70158 * animIntensity;
             const c3 = c1 + 1;
             const back = 1 + c3 * Math.pow(cp - 1, 3) + c1 * Math.pow(cp - 1, 2);
@@ -580,7 +591,7 @@ export function buildTextLayerTexture(
               0.16 *
               animIntensity;
           } else if (anim.type === 'scramble') {
-            const lockPoint = (globalCharIdx / totalChars) * 0.8 + 0.12;
+            const lockPoint = cRatio * 0.8 + 0.12;
             if (ch !== ' ' && animProgress < lockPoint) {
               const tick = Math.floor(Math.max(0, localTime) * 18) + globalCharIdx * 7;
               glyphToDraw = SCRAMBLE_GLYPHS[Math.abs(tick) % SCRAMBLE_GLYPHS.length];
@@ -589,8 +600,19 @@ export function buildTextLayerTexture(
           }
         }
 
-        drawSingleGlyph(glyphToDraw, cursor, y, chAlpha, chYOff);
-        cursor += ctx.measureText(ch).width + letterSpacing;
+        const chWidth = ctx.measureText(ch).width;
+        if (Math.abs(chScale - 1) > 0.01) {
+          ctx.save();
+          const cxGlyph = cursor + chWidth / 2;
+          ctx.translate(cxGlyph, y);
+          ctx.scale(chScale, chScale);
+          ctx.translate(-cxGlyph, -y);
+          drawSingleGlyph(glyphToDraw, cursor, y, chAlpha, chYOff);
+          ctx.restore();
+        } else {
+          drawSingleGlyph(glyphToDraw, cursor, y, chAlpha, chYOff);
+        }
+        cursor += chWidth + letterSpacing;
         if (ch === ' ' && useJustify) {
           wordBoundaryExtra = extraSpacePerGap;
           cursor += wordBoundaryExtra;

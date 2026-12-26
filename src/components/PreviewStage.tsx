@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -160,6 +160,13 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   } | null>(null);
   const touchLongPressTimerRef = useRef<number>(0);
   const touchStartPointRef = useRef<TouchPoint | null>(null);
+  const sceneSyncListenersRef = useRef<Set<() => void>>(new Set());
+  const subscribeSceneSync = useCallback((listener: () => void) => {
+    sceneSyncListenersRef.current.add(listener);
+    return () => {
+      sceneSyncListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const tip = (label: string, id: string) => (getTooltip ? getTooltip(label, id) : label);
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
@@ -281,6 +288,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
     if (!engine) return;
     engine.setSize(stageSize.width, stageSize.height);
     engine.syncScene(projectRef.current, timeRef.current);
+    sceneSyncListenersRef.current.forEach((fn) => fn());
     engine.requestRender();
   }, [stageSize.width, stageSize.height]);
 
@@ -289,6 +297,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
     const engine = engineRef.current;
     if (!engine) return;
     engine.syncScene(project, currentTime);
+    sceneSyncListenersRef.current.forEach((fn) => fn());
     engine.requestRender();
   }, [project, currentTime]);
 
@@ -404,8 +413,13 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Never initiate selection drag on right-click or middle-click.
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Never initiate selection drag on right-click, secondary-click, or middle-click.
+    if (
+      e.pointerType === 'mouse' &&
+      (e.button !== 0 || (e.buttons & 2) !== 0 || (e.ctrlKey && e.button === 0))
+    ) {
+      return;
+    }
     if (stageContextMenu) setStageContextMenu(null);
     if (penMode !== 'none') return;
 
@@ -834,6 +848,11 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
                 dragStateRef.current = null;
                 setStageContextMenu({ x: cx, y: cy, hitLayerId: layerId });
               }}
+              onResolveLayerAbove={(cx, cy, baseLayerId) =>
+                engineRef.current?.pickLayerAbove(cx, cy, projectRef.current, baseLayerId) ?? null
+              }
+              onSelectLayer={(id) => onSelectLayerRef.current(id)}
+              subscribeSceneSync={subscribeSceneSync}
               onEditText={onEditSelectedText}
             />
           )}

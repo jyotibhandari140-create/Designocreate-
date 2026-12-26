@@ -8,6 +8,14 @@ import {
   evaluateLighting,
   getStageDimensions,
 } from '../engine/animation';
+import {
+  hasOpaquePixelNear,
+  isCandidateVisiblyHit,
+  pickTopmostLayerId,
+  sortLayerHitsTopmost,
+  uvToCanvasPixel,
+  type LayerHitCandidate,
+} from '../engine/hitTest';
 import { wheelToRgbOffset } from '../engine/colorGrading';
 import { evaluateLayerTransition } from '../engine/transitions';
 import { resolveVideoSampleTime } from '../engine/timelineMath';
@@ -43,10 +51,21 @@ import {
 
 interface LayerShaderUniforms {
   [uniform: string]: THREE.IUniform<unknown>;
+  uTime: THREE.IUniform<number>;
   uMap: THREE.IUniform<THREE.Texture>;
   uTexSize: THREE.IUniform<THREE.Vector2>;
   uOpacity: THREE.IUniform<number>;
   uBlur: THREE.IUniform<number>;
+  uDofBlur: THREE.IUniform<number>;
+  uMotionBlur: THREE.IUniform<number>;
+  uMotionVel: THREE.IUniform<THREE.Vector2>;
+  uFilmGrain: THREE.IUniform<number>;
+  uFilmGrainSize: THREE.IUniform<number>;
+  uChromatic: THREE.IUniform<number>;
+  uChromaticAngle: THREE.IUniform<number>;
+  uDistortion: THREE.IUniform<number>;
+  uDistortionType: THREE.IUniform<number>;
+  uDistortionScale: THREE.IUniform<number>;
   uBrightness: THREE.IUniform<number>;
   uContrast: THREE.IUniform<number>;
   uExposure: THREE.IUniform<number>;
@@ -81,6 +100,29 @@ interface LayerShaderUniforms {
   uSpotIntensity: THREE.IUniform<number>;
   uSpotPos: THREE.IUniform<THREE.Vector2>;
   uSpotRadius: THREE.IUniform<number>;
+  uSpotSoftness: THREE.IUniform<number>;
+  uTransitionActive: THREE.IUniform<number>;
+  uTransitionCode: THREE.IUniform<number>;
+  uTransitionProgress: THREE.IUniform<number>;
+  uMaskEnabled: THREE.IUniform<number>;
+  uMaskType: THREE.IUniform<number>;
+  uMaskPos: THREE.IUniform<THREE.Vector2>;
+  uMaskSize: THREE.IUniform<THREE.Vector2>;
+  uMaskRot: THREE.IUniform<number>;
+  uMaskFeather: THREE.IUniform<number>;
+  uMaskExpansion: THREE.IUniform<number>;
+  uMaskInvert: THREE.IUniform<number>;
+  uMaskOpacity: THREE.IUniform<number>;
+}
+
+interface ShadowShaderUniforms {
+  [uniform: string]: THREE.IUniform<unknown>;
+  uMap: THREE.IUniform<THREE.Texture>;
+  uTexSize: THREE.IUniform<THREE.Vector2>;
+  uOpacity: THREE.IUniform<number>;
+  uShadowColor: THREE.IUniform<THREE.Color>;
+  uShadowOpacity: THREE.IUniform<number>;
+  uShadowBlur: THREE.IUniform<number>;
   uTransitionActive: THREE.IUniform<number>;
   uTransitionCode: THREE.IUniform<number>;
   uTransitionProgress: THREE.IUniform<number>;
@@ -107,10 +149,21 @@ const LAYER_VERTEX_SHADER = /* glsl */ `
 `;
 
 const LAYER_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uTime;
   uniform sampler2D uMap;
   uniform vec2 uTexSize;
   uniform float uOpacity;
   uniform float uBlur;
+  uniform float uDofBlur;
+  uniform float uMotionBlur;
+  uniform vec2 uMotionVel;
+  uniform float uFilmGrain;
+  uniform float uFilmGrainSize;
+  uniform float uChromatic;
+  uniform float uChromaticAngle;
+  uniform float uDistortion;
+  uniform float uDistortionType;
+  uniform float uDistortionScale;
   uniform float uBrightness;
   uniform float uContrast;
   uniform float uExposure;
@@ -146,6 +199,7 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uSpotIntensity;
   uniform vec2 uSpotPos;
   uniform float uSpotRadius;
+  uniform float uSpotSoftness;
 
   uniform float uTransitionActive;
   uniform float uTransitionCode;
@@ -194,7 +248,59 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
   }
 
   void main() {
-    vec4 tex = sampleBlurred(vUv, uBlur * 1.45);
+    // 0. UV Distortion (wave, bulge, ripple, twist)
+    vec2 sUv = vUv;
+    if (uDistortion > 0.002) {
+      float dFreq = max(1.0, uDistortionScale);
+      float dAmt = uDistortion * 0.075;
+      if (uDistortionType < 0.5) {
+        sUv.x += sin(sUv.y * dFreq * 2.4 + uTime * 2.4) * dAmt;
+        sUv.y += cos(sUv.x * dFreq * 1.9 + uTime * 1.9) * dAmt * 0.55;
+      } else if (uDistortionType < 1.5) {
+        vec2 dv = sUv - 0.5;
+        float r = length(dv);
+        float k = 1.0 - (uDistortion * 0.65) * (1.0 - smoothstep(0.0, 0.58, r));
+        sUv = 0.5 + dv * k;
+      } else if (uDistortionType < 2.5) {
+        vec2 dv = sUv - 0.5;
+        float r = length(dv);
+        float w = sin(r * dFreq * 6.5 - uTime * 4.2) * dAmt * (1.0 - smoothstep(0.0, 0.72, r));
+        sUv += normalize(dv + vec2(0.0001)) * w;
+      } else {
+        vec2 dv = sUv - 0.5;
+        float r = length(dv);
+        float ang = uDistortion * 2.2 * (1.0 - smoothstep(0.0, 0.65, r));
+        float cs = cos(ang);
+        float sn = sin(ang);
+        sUv = 0.5 + vec2(dv.x * cs - dv.y * sn, dv.x * sn + dv.y * cs);
+      }
+      sUv = clamp(sUv, 0.001, 0.999);
+    }
+
+    float totalBlurPx = uBlur * 1.45 + uDofBlur;
+    vec4 tex = sampleBlurred(sUv, totalBlurPx);
+
+    // Directional Motion Blur trail
+    if (uMotionBlur > 0.005) {
+      vec2 mVec = uMotionVel * (0.015 + uMotionBlur * 0.07);
+      vec4 mAcc = tex * 0.36;
+      mAcc += texture2D(uMap, clamp(sUv - mVec * 0.8, 0.001, 0.999)) * 0.20;
+      mAcc += texture2D(uMap, clamp(sUv - mVec * 0.4, 0.001, 0.999)) * 0.12;
+      mAcc += texture2D(uMap, clamp(sUv + mVec * 0.4, 0.001, 0.999)) * 0.12;
+      mAcc += texture2D(uMap, clamp(sUv + mVec * 0.8, 0.001, 0.999)) * 0.20;
+      tex = mix(tex, mAcc, clamp(uMotionBlur * 1.15, 0.0, 1.0));
+    }
+
+    // Chromatic Aberration RGB Split
+    if (uChromatic > 0.005) {
+      vec2 caShift = vec2(cos(uChromaticAngle), sin(uChromaticAngle)) * (uChromatic * 0.022);
+      vec4 texR = texture2D(uMap, clamp(sUv + caShift, 0.001, 0.999));
+      vec4 texB = texture2D(uMap, clamp(sUv - caShift, 0.001, 0.999));
+      tex.r = mix(tex.r, texR.r, clamp(uChromatic * 1.4, 0.0, 1.0));
+      tex.b = mix(tex.b, texB.b, clamp(uChromatic * 1.4, 0.0, 1.0));
+      tex.a = max(tex.a, max(texR.a, texB.a) * 0.55 * uChromatic);
+    }
+
     float alpha = tex.a * uOpacity;
 
     // Optional soft outer glow halo sampled from nearby alpha
@@ -203,17 +309,17 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
     if (uGlow > 0.005) {
       vec2 gStep = (6.0 + uGlow * 22.0) / max(uTexSize, vec2(64.0));
       float aSum = 0.0;
-      aSum += texture2D(uMap, vUv + vec2(gStep.x, 0.0)).a;
-      aSum += texture2D(uMap, vUv - vec2(gStep.x, 0.0)).a;
-      aSum += texture2D(uMap, vUv + vec2(0.0, gStep.y)).a;
-      aSum += texture2D(uMap, vUv - vec2(0.0, gStep.y)).a;
-      aSum += texture2D(uMap, vUv + gStep * 0.7).a;
-      aSum += texture2D(uMap, vUv - gStep * 0.7).a;
-      aSum += texture2D(uMap, vUv + vec2(gStep.x, -gStep.y) * 0.7).a;
-      aSum += texture2D(uMap, vUv + vec2(-gStep.x, gStep.y) * 0.7).a;
+      aSum += texture2D(uMap, clamp(sUv + vec2(gStep.x, 0.0), 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv - vec2(gStep.x, 0.0), 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv + vec2(0.0, gStep.y), 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv - vec2(0.0, gStep.y), 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv + gStep * 0.7, 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv - gStep * 0.7, 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv + vec2(gStep.x, -gStep.y) * 0.7, 0.001, 0.999)).a;
+      aSum += texture2D(uMap, clamp(sUv + vec2(-gStep.x, gStep.y) * 0.7, 0.001, 0.999)).a;
       float avgA = aSum / 8.0;
       glowAlpha = avgA * uGlow * 0.72 * uOpacity;
-      glowAccum = uGlowColor * uGlow * 0.85 * avgA;
+      glowAccum = uGlowColor * uGlow * 0.95 * avgA;
     }
 
     float outAlpha = max(alpha, glowAlpha);
@@ -357,6 +463,14 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
       col *= (1.0 - vig * uVignette * 0.85);
     }
 
+    // Film Grain overlay in perceptual space
+    if (uFilmGrain > 0.002) {
+      vec2 grainCell = floor((vUv * max(uTexSize, vec2(64.0))) / max(0.5, uFilmGrainSize));
+      float grainSeed = dot(grainCell, vec2(12.9898, 78.233)) + floor(uTime * 24.0) * 1.73;
+      float gNoise = fract(sin(grainSeed) * 43758.5453) - 0.5;
+      col += gNoise * uFilmGrain * 0.34;
+    }
+
     col = clamp(col, 0.0, 1.6);
 
     // Convert back to linear for 2.5D lighting + final sRGB encoding
@@ -383,10 +497,12 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
       float rimSide = clamp(0.5 + dot(normalize(vUv - 0.5 + vec2(0.0001)), normalize(uRimDir.xy + vec2(0.0001))) * 0.5, 0.15, 1.0);
       lightSum += uRimColor * uRimIntensity * (0.35 + rimEdge * 0.95) * rimSide;
 
-      // Radial world-space spotlight
+      // Radial world-space spotlight with configurable softness
       if (uSpotEnabled > 0.5) {
         float spotDist = length(vWorldPos.xy - uSpotPos);
-        float spotFalloff = 1.0 - smoothstep(0.0, max(0.5, uSpotRadius), spotDist);
+        float outerR = max(0.5, uSpotRadius);
+        float innerR = (1.0 - clamp(uSpotSoftness, 0.0, 1.0)) * outerR * 0.65;
+        float spotFalloff = 1.0 - smoothstep(innerR, outerR, spotDist);
         lightSum += uSpotColor * uSpotIntensity * spotFalloff * spotFalloff;
       }
 
@@ -398,13 +514,120 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
+const SHADOW_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform vec2 uTexSize;
+  uniform float uOpacity;
+  uniform vec3 uShadowColor;
+  uniform float uShadowOpacity;
+  uniform float uShadowBlur;
+  uniform float uTransitionActive;
+  uniform float uTransitionCode;
+  uniform float uTransitionProgress;
+  uniform float uMaskEnabled;
+  uniform float uMaskType;
+  uniform vec2 uMaskPos;
+  uniform vec2 uMaskSize;
+  uniform float uMaskRot;
+  uniform float uMaskFeather;
+  uniform float uMaskExpansion;
+  uniform float uMaskInvert;
+  uniform float uMaskOpacity;
+
+  varying vec2 vUv;
+
+  vec3 srgbToLinearApprox(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(2.2));
+  }
+
+  void main() {
+    float rPx = uShadowBlur * 24.0;
+    float a = texture2D(uMap, vUv).a;
+    if (rPx > 0.5) {
+      vec2 st = rPx / max(uTexSize, vec2(64.0));
+      a = a * 0.24;
+      a += texture2D(uMap, clamp(vUv + vec2(st.x, 0.0), 0.001, 0.999)).a * 0.19;
+      a += texture2D(uMap, clamp(vUv - vec2(st.x, 0.0), 0.001, 0.999)).a * 0.19;
+      a += texture2D(uMap, clamp(vUv + vec2(0.0, st.y), 0.001, 0.999)).a * 0.19;
+      a += texture2D(uMap, clamp(vUv - vec2(0.0, st.y), 0.001, 0.999)).a * 0.19;
+    }
+
+    float outAlpha = a * uOpacity * uShadowOpacity;
+    if (uTransitionActive > 0.5) {
+      outAlpha *= uTransitionProgress;
+    }
+    if (uMaskEnabled > 0.5) {
+      vec2 mCenter = vec2(0.5 + uMaskPos.x * 0.5, 0.5 - uMaskPos.y * 0.5);
+      vec2 dUv = (vUv - mCenter) * 2.0;
+      float cosM = cos(-uMaskRot);
+      float sinM = sin(-uMaskRot);
+      vec2 rUv = vec2(dUv.x * cosM - dUv.y * sinM, dUv.x * sinM + dUv.y * cosM);
+      float expF = 1.0 + uMaskExpansion / 100.0;
+      vec2 halfS = max(vec2(0.02), uMaskSize * expF);
+      float fNorm = max(0.001, uMaskFeather / 100.0);
+      float mDist = max(abs(rUv).x - halfS.x, abs(rUv).y - halfS.y);
+      if (uMaskType > 0.5 && uMaskType < 1.5) mDist = length(rUv / halfS) - 1.0;
+      float mCov = 1.0 - smoothstep(0.0, fNorm, mDist);
+      if (uMaskInvert > 0.5) mCov = 1.0 - mCov;
+      outAlpha *= (1.0 - (1.0 - mCov) * clamp(uMaskOpacity / 100.0, 0.0, 1.0));
+    }
+    if (outAlpha < 0.003) discard;
+    gl_FragColor = vec4(srgbToLinearApprox(uShadowColor), outAlpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+function buildShadowShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMaterial {
+  const img = texture.image as HTMLCanvasElement | undefined;
+  const uniforms: ShadowShaderUniforms = {
+    uMap: { value: texture },
+    uTexSize: { value: new THREE.Vector2(img?.width || 512, img?.height || 512) },
+    uOpacity: { value: 1 },
+    uShadowColor: { value: new THREE.Color('#000000') },
+    uShadowOpacity: { value: 0 },
+    uShadowBlur: { value: 0.35 },
+    uTransitionActive: { value: 0 },
+    uTransitionCode: { value: 0 },
+    uTransitionProgress: { value: 1 },
+    uMaskEnabled: { value: 0 },
+    uMaskType: { value: 0 },
+    uMaskPos: { value: new THREE.Vector2(0, 0) },
+    uMaskSize: { value: new THREE.Vector2(1, 1) },
+    uMaskRot: { value: 0 },
+    uMaskFeather: { value: 0 },
+    uMaskExpansion: { value: 0 },
+    uMaskInvert: { value: 0 },
+    uMaskOpacity: { value: 100 },
+  };
+  return new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: LAYER_VERTEX_SHADER,
+    fragmentShader: SHADOW_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
 function buildLayerShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMaterial {
   const img = texture.image as HTMLCanvasElement | undefined;
   const uniforms: LayerShaderUniforms = {
+    uTime: { value: 0 },
     uMap: { value: texture },
     uTexSize: { value: new THREE.Vector2(img?.width || 512, img?.height || 512) },
     uOpacity: { value: 1 },
     uBlur: { value: 0 },
+    uDofBlur: { value: 0 },
+    uMotionBlur: { value: 0 },
+    uMotionVel: { value: new THREE.Vector2(1, 0) },
+    uFilmGrain: { value: 0 },
+    uFilmGrainSize: { value: 1.4 },
+    uChromatic: { value: 0 },
+    uChromaticAngle: { value: 0 },
+    uDistortion: { value: 0 },
+    uDistortionType: { value: 0 },
+    uDistortionScale: { value: 8 },
     uBrightness: { value: 1 },
     uContrast: { value: 1 },
     uExposure: { value: 0 },
@@ -439,6 +662,7 @@ function buildLayerShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMat
     uSpotIntensity: { value: 0 },
     uSpotPos: { value: new THREE.Vector2(0, 1) },
     uSpotRadius: { value: 7.5 },
+    uSpotSoftness: { value: 0.65 },
     uTransitionActive: { value: 0 },
     uTransitionCode: { value: 0 },
     uTransitionProgress: { value: 1 },
@@ -484,6 +708,7 @@ function isCustomLightingActive(lighting: LightingConfig | undefined): boolean {
     lighting.spotlightEnabled ||
     lighting.keyIntensity > 0.01 ||
     lighting.rimIntensity > 0.01 ||
+    Boolean(lighting.shadowEnabled && lighting.shadowIntensity > 0.5) ||
     Math.abs(lighting.ambientIntensity - 1.0) > 0.01 ||
     (lighting.ambientColor || '#D9ECFF').toUpperCase() !== '#D9ECFF'
   );
@@ -492,6 +717,7 @@ function isCustomLightingActive(lighting: LightingConfig | undefined): boolean {
 interface LayerNode {
   id: string;
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  shadowMesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   outline: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>;
   signature: string;
   worldWidth: number;
@@ -606,6 +832,8 @@ export class DesignocreateRenderer {
   private renderBusy = false;
   private renderDirty = false;
   private disposed = false;
+  private hitScratchCanvas: HTMLCanvasElement | null = null;
+  private hitScratchCtx: CanvasRenderingContext2D | null = null;
 
   private latestProject: Project | null = null;
   private latestTime = 0;
@@ -878,32 +1106,78 @@ export class DesignocreateRenderer {
       this.bgMesh.material.color.setRGB(1, 1, 1);
     }
 
-    const keyRadX = THREE.MathUtils.degToRad(lighting.keyAngleX ?? 25);
-    const keyRadY = THREE.MathUtils.degToRad(lighting.keyAngleY ?? 35);
-    const keyDirVec = new THREE.Vector3(
-      Math.sin(keyRadX),
-      Math.sin(keyRadY),
-      Math.max(0.25, Math.cos(keyRadX) * Math.cos(keyRadY)),
-    ).normalize();
+    const keyDirVec = lighting.useKeyPosition
+      ? new THREE.Vector3(
+          lighting.keyPosX ?? 4,
+          lighting.keyPosY ?? 5,
+          Math.max(0.5, lighting.keyPosZ ?? 8),
+        ).normalize()
+      : (() => {
+          const keyRadX = THREE.MathUtils.degToRad(lighting.keyAngleX ?? 25);
+          const keyRadY = THREE.MathUtils.degToRad(lighting.keyAngleY ?? 35);
+          return new THREE.Vector3(
+            Math.sin(keyRadX),
+            Math.sin(keyRadY),
+            Math.max(0.25, Math.cos(keyRadX) * Math.cos(keyRadY)),
+          ).normalize();
+        })();
     const rimRad = THREE.MathUtils.degToRad(lighting.rimAngle ?? -135);
     const rimDirVec = new THREE.Vector3(Math.cos(rimRad), Math.sin(rimRad), 0.25).normalize();
 
-    // Evaluate camera state at current time and adapt vertical FOV smoothly for narrow ratios
-    // so switching between 16:9, 1:1, and 9:16 never stretches or clips the hero composition.
+    // Evaluate camera state at current time: supports Position, Rotation X/Y/Roll, Zoom, FOV, Perspective & LookAt
     const cam = evaluateCamera(project.camera, time);
     const aspect = this.camera.aspect || 16 / 9;
-    const baseRad = THREE.MathUtils.degToRad(cam.fov);
+    const perspRatio = Math.max(0.05, Math.min(2.0, (cam.perspective ?? 100) / 100));
+    const fovMul = 0.25 + 0.75 * perspRatio;
+    const targetFovRaw = Math.max(10, Math.min(100, cam.fov * fovMul));
+    const baseRad = THREE.MathUtils.degToRad(targetFovRaw);
+    const origRad = THREE.MathUtils.degToRad(cam.fov);
+    const dollyMul =
+      Math.abs(perspRatio - 1) > 0.005
+        ? Math.tan(origRad / 2) / Math.max(0.05, Math.tan(baseRad / 2))
+        : 1;
+
+    const targetZ = cam.targetZ ?? 0;
+    const effCamPos = new THREE.Vector3(
+      cam.targetX + (cam.x - cam.targetX) * dollyMul,
+      cam.targetY + (cam.y - cam.targetY) * dollyMul,
+      targetZ + (cam.z - targetZ) * dollyMul,
+    );
+
     const effectiveFov =
       aspect < 16 / 9
         ? THREE.MathUtils.radToDeg(
             2 * Math.atan(Math.tan(baseRad / 2) * Math.min(2.15, (16 / 9) / aspect * 0.85)),
           )
-        : cam.fov;
-    this.camera.fov = Math.min(92, effectiveFov);
-    this.camera.position.set(cam.x, cam.y, cam.z);
+        : targetFovRaw;
+    this.camera.fov = Math.min(105, effectiveFov);
+    this.camera.zoom = Math.max(0.2, Math.min(4.0, (cam.zoom ?? 100) / 100));
+    this.camera.position.copy(effCamPos);
+
     const rollRad = THREE.MathUtils.degToRad(cam.roll ?? 0);
-    this.camera.up.set(-Math.sin(rollRad), Math.cos(rollRad), 0);
-    this.camera.lookAt(cam.targetX, cam.targetY, cam.targetZ ?? 0);
+    const upVec = new THREE.Vector3(-Math.sin(rollRad), Math.cos(rollRad), 0).normalize();
+    this.camera.up.copy(upVec);
+
+    // Apply Pitch (rotX) & Yaw (rotY) to the look direction vector
+    const lookDir = new THREE.Vector3(
+      cam.targetX - effCamPos.x,
+      cam.targetY - effCamPos.y,
+      targetZ - effCamPos.z,
+    );
+    if (lookDir.lengthSq() < 0.0001) lookDir.set(0, 0, -1);
+    const yawRad = THREE.MathUtils.degToRad(cam.rotY ?? 0);
+    const pitchRad = THREE.MathUtils.degToRad(cam.rotX ?? 0);
+    if (Math.abs(yawRad) > 0.0001) {
+      lookDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), yawRad);
+    }
+    if (Math.abs(pitchRad) > 0.0001) {
+      const rightAxis = new THREE.Vector3().crossVectors(lookDir, upVec);
+      if (rightAxis.lengthSq() > 0.0001) {
+        rightAxis.normalize();
+        lookDir.applyAxisAngle(rightAxis, pitchRad);
+      }
+    }
+    this.camera.lookAt(effCamPos.x + lookDir.x, effCamPos.y + lookDir.y, effCamPos.z + lookDir.z);
     this.camera.updateProjectionMatrix();
 
     // Remove deleted layers and audio-only layers (audio has no stage mesh)
@@ -914,6 +1188,10 @@ export class DesignocreateRenderer {
         this.nodes.delete(id);
       }
     }
+
+    const distortionMap: Record<string, number> = { wave: 0, bulge: 1, ripple: 2, twist: 3 };
+    const focusBlurAmount = cam.focusBlur ?? 0;
+    const focusTargetDist = cam.focusDistance ?? 10.6;
 
     // Sync/update active visual layers
     project.layers.forEach((layer, index) => {
@@ -936,15 +1214,36 @@ export class DesignocreateRenderer {
       const sin = Math.sin(rad);
       const ox = (node.offsetX + trans.offsetX) * s;
       const oy = (node.offsetY + trans.offsetY) * s;
-      node.mesh.position.set(
-        t.x + ox * cos - oy * sin,
-        t.y + ox * sin + oy * cos,
-        t.z,
-      );
+      const worldX = t.x + ox * cos - oy * sin;
+      const worldY = t.y + ox * sin + oy * cos;
+      node.mesh.position.set(worldX, worldY, t.z);
       node.mesh.rotation.z = rad;
       node.mesh.scale.set(s, s, 1);
 
+      // Compute depth-of-field blur relative to focusDistance
+      const distToCam = Math.hypot(worldX - cam.x, worldY - cam.y, t.z - cam.z);
+      const focalDelta = Math.abs(distToCam - focusTargetDist);
+      const dofBlurPx =
+        focusBlurAmount > 0.5
+          ? Math.min(18, Math.max(0, (focalDelta - 0.35) * (focusBlurAmount / 100) * 3.8))
+          : 0;
+
+      // Compute motion blur velocity vector (real frame delta or angle fallback)
+      let mvX = Math.cos(THREE.MathUtils.degToRad(effects.motionBlurAngle));
+      let mvY = Math.sin(THREE.MathUtils.degToRad(effects.motionBlurAngle));
+      if (effects.motionBlur > 0.1) {
+        const prevT = evaluateLayer(layer, Math.max(0, time - 1 / 30)).transform;
+        const dx = (t.x - prevT.x) * 4.5;
+        const dy = (t.y - prevT.y) * 4.5;
+        const spd = Math.hypot(dx, dy);
+        if (spd > 0.04) {
+          mvX = Math.max(-2, Math.min(2, dx));
+          mvY = Math.max(-2, Math.min(2, dy));
+        }
+      }
+
       const u = node.mesh.material.uniforms as LayerShaderUniforms;
+      u.uTime.value = time;
       u.uOpacity.value = (t.opacity / 100) * trans.opacityMultiplier;
       u.uTransitionActive.value = trans.active ? 1 : 0;
       u.uTransitionCode.value = trans.shaderCode;
@@ -961,7 +1260,19 @@ export class DesignocreateRenderer {
       u.uMaskExpansion.value = mask?.expansion ?? 0;
       u.uMaskInvert.value = mask?.invert ? 1 : 0;
       u.uMaskOpacity.value = mask?.opacity ?? 100;
+
       u.uBlur.value = effects.blur;
+      u.uDofBlur.value = dofBlurPx;
+      u.uMotionBlur.value = (effects.motionBlur ?? 0) / 100;
+      u.uMotionVel.value.set(mvX, mvY);
+      u.uFilmGrain.value = (effects.filmGrain ?? 0) / 100;
+      u.uFilmGrainSize.value = effects.filmGrainSize ?? 1.4;
+      u.uChromatic.value = (effects.chromaticAberration ?? 0) / 100;
+      u.uChromaticAngle.value = THREE.MathUtils.degToRad(effects.chromaticAngle ?? 0);
+      u.uDistortion.value = (effects.distortion ?? 0) / 100;
+      u.uDistortionType.value = distortionMap[effects.distortionType] ?? 0;
+      u.uDistortionScale.value = effects.distortionScale ?? 8;
+
       u.uBrightness.value = effects.brightness / 100;
       u.uContrast.value = effects.contrast / 100;
       u.uExposure.value = (effects.exposure ?? 0) / 100;
@@ -1000,11 +1311,50 @@ export class DesignocreateRenderer {
       u.uSpotIntensity.value = lighting.spotlightIntensity;
       u.uSpotPos.value.set(lighting.spotlightX, lighting.spotlightY);
       u.uSpotRadius.value = lighting.spotlightRadius;
+      u.uSpotSoftness.value = (lighting.spotlightSoftness ?? 65) / 100;
 
       applyBlendMode(node.mesh.material, layer.blendMode);
 
-      node.mesh.renderOrder = index * 2;
-      node.outline.renderOrder = index * 2 + 1;
+      // Sync cast shadow plane behind layer driven by light direction & Z depth
+      const showShadow =
+        node.mesh.visible &&
+        lighting.enabled &&
+        lighting.shadowEnabled &&
+        lighting.shadowIntensity > 0.5;
+      node.shadowMesh.visible = showShadow;
+      if (showShadow) {
+        const distScale =
+          ((lighting.shadowDistance ?? 42) / 100) * Math.max(0.25, 0.55 + (t.z + 2) * 0.14);
+        node.shadowMesh.position.set(
+          worldX - keyDirVec.x * distScale * 1.45,
+          worldY - keyDirVec.y * distScale * 1.45,
+          t.z - 0.05,
+        );
+        node.shadowMesh.rotation.z = rad;
+        node.shadowMesh.scale.set(s * 1.02, s * 1.02, 1);
+
+        const su = node.shadowMesh.material.uniforms as ShadowShaderUniforms;
+        su.uOpacity.value = u.uOpacity.value;
+        su.uShadowColor.value.set(lighting.shadowColor || '#000000');
+        su.uShadowOpacity.value = Math.min(0.95, (lighting.shadowIntensity / 100) * 0.85);
+        su.uShadowBlur.value = (lighting.shadowBlur ?? 35) / 100;
+        su.uTransitionActive.value = u.uTransitionActive.value;
+        su.uTransitionCode.value = u.uTransitionCode.value;
+        su.uTransitionProgress.value = u.uTransitionProgress.value;
+        su.uMaskEnabled.value = u.uMaskEnabled.value;
+        su.uMaskType.value = u.uMaskType.value;
+        su.uMaskPos.value.copy(u.uMaskPos.value);
+        su.uMaskSize.value.copy(u.uMaskSize.value);
+        su.uMaskRot.value = u.uMaskRot.value;
+        su.uMaskFeather.value = u.uMaskFeather.value;
+        su.uMaskExpansion.value = u.uMaskExpansion.value;
+        su.uMaskInvert.value = u.uMaskInvert.value;
+        su.uMaskOpacity.value = u.uMaskOpacity.value;
+      }
+
+      node.shadowMesh.renderOrder = index * 3;
+      node.mesh.renderOrder = index * 3 + 1;
+      node.outline.renderOrder = index * 3 + 2;
       node.outline.visible =
         !this.exportMode &&
         this.showWebglSelectionOutline &&
@@ -1165,34 +1515,146 @@ export class DesignocreateRenderer {
     }
   }
 
-  public pickLayer(clientX: number, clientY: number, project: Project): string | null {
+  private collectHitCandidates(
+    clientX: number,
+    clientY: number,
+    project: Project,
+  ): LayerHitCandidate[] {
     const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width <= 0 || rect.height <= 0) return [];
     _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(_ndc, this.camera);
     const meshes: THREE.Mesh[] = [];
+    const layerById = new Map<string, Layer>();
     for (const layer of project.layers) {
       if (!layer.visible) continue;
       const node = this.nodes.get(layer.id);
-      if (node && node.mesh.visible) {
-        meshes.push(node.mesh);
-      }
+      if (!node || !node.mesh.visible) continue;
+      const uOpacity = (node.mesh.material.uniforms as LayerShaderUniforms).uOpacity.value;
+      if (uOpacity <= 0.01) continue;
+      meshes.push(node.mesh);
+      layerById.set(layer.id, layer);
     }
+    if (meshes.length === 0) return [];
 
     const hits = this.raycaster.intersectObjects(meshes, false);
-    if (hits.length === 0) return null;
+    const candidates: LayerHitCandidate[] = [];
+    for (const hit of hits) {
+      const layerId = hit.object.userData.layerId as string | undefined;
+      if (!layerId) continue;
+      const node = this.nodes.get(layerId);
+      const layer = layerById.get(layerId);
+      if (!node || !layer) continue;
+      candidates.push({
+        layerId,
+        z: hit.object.position.z,
+        renderOrder: hit.object.renderOrder,
+        uvX: hit.uv?.x ?? 0.5,
+        uvY: hit.uv?.y ?? 0.5,
+        worldWidth: node.worldWidth,
+        worldHeight: node.worldHeight,
+        contentWidth: node.contentWidth,
+        contentHeight: node.contentHeight,
+        layerType: layer.type,
+        mask: layer.mask,
+      });
+    }
+    return candidates;
+  }
 
-    // Sort front-most by z then renderOrder
-    hits.sort((a, b) => {
-      const dz = b.object.position.z - a.object.position.z;
-      if (Math.abs(dz) > 0.01) return dz;
-      return b.object.renderOrder - a.object.renderOrder;
+  private getHitScratchContext(width: number, height: number): CanvasRenderingContext2D | null {
+    if (typeof document === 'undefined') return null;
+    if (!this.hitScratchCanvas) {
+      this.hitScratchCanvas = document.createElement('canvas');
+      this.hitScratchCanvas.width = Math.max(32, width);
+      this.hitScratchCanvas.height = Math.max(32, height);
+      this.hitScratchCtx = this.hitScratchCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!this.hitScratchCtx) return null;
+    if (this.hitScratchCanvas.width < width || this.hitScratchCanvas.height < height) {
+      this.hitScratchCanvas.width = Math.max(this.hitScratchCanvas.width, width);
+      this.hitScratchCanvas.height = Math.max(this.hitScratchCanvas.height, height);
+    }
+    return this.hitScratchCtx;
+  }
+
+  private isCandidatePixelOpaque(candidate: LayerHitCandidate): boolean | null {
+    const node = this.nodes.get(candidate.layerId);
+    if (!node) return null;
+    const canvas = node.baseTexture.image as HTMLCanvasElement | undefined;
+    if (!canvas || typeof canvas.getContext !== 'function' || canvas.width <= 0 || canvas.height <= 0) {
+      return null;
+    }
+
+    const { px, py } = uvToCanvasPixel(candidate.uvX, candidate.uvY, canvas.width, canvas.height);
+    const rad = candidate.layerType === 'text' || candidate.layerType === 'stickman' ? 12 : 4;
+    const x0 = Math.max(0, px - rad);
+    const y0 = Math.max(0, py - rad);
+    const x1 = Math.min(canvas.width - 1, px + rad);
+    const y1 = Math.min(canvas.height - 1, py + rad);
+    const sw = Math.max(1, x1 - x0 + 1);
+    const sh = Math.max(1, y1 - y0 + 1);
+
+    const scratchCtx = this.getHitScratchContext(sw, sh);
+    if (!scratchCtx) return null;
+
+    try {
+      scratchCtx.clearRect(0, 0, sw, sh);
+      scratchCtx.drawImage(canvas, x0, y0, sw, sh, 0, 0, sw, sh);
+      const data = scratchCtx.getImageData(0, 0, sw, sh).data;
+      return hasOpaquePixelNear(
+        (sx, sy) => {
+          const lx = sx - x0;
+          const ly = sy - y0;
+          if (lx < 0 || ly < 0 || lx >= sw || ly >= sh) return 0;
+          return data[(ly * sw + lx) * 4 + 3] ?? 0;
+        },
+        px,
+        py,
+        canvas.width,
+        canvas.height,
+        rad,
+        10,
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  public pickLayer(clientX: number, clientY: number, project: Project): string | null {
+    const candidates = this.collectHitCandidates(clientX, clientY, project);
+    return pickTopmostLayerId(candidates, (c) => this.isCandidatePixelOpaque(c));
+  }
+
+  public pickLayerAbove(
+    clientX: number,
+    clientY: number,
+    project: Project,
+    baseLayerId: string,
+  ): string | null {
+    const baseNode = this.nodes.get(baseLayerId);
+    if (!baseNode) return this.pickLayer(clientX, clientY, project);
+    const candidates = this.collectHitCandidates(clientX, clientY, project);
+    if (candidates.length === 0) return null;
+
+    const baseZ = baseNode.mesh.position.z;
+    const baseOrder = baseNode.mesh.renderOrder;
+    const above = candidates.filter((c) => {
+      if (c.layerId === baseLayerId) return false;
+      if (c.renderOrder !== baseOrder) return c.renderOrder > baseOrder;
+      return c.z > baseZ + 0.01;
     });
+    if (above.length === 0) return null;
 
-    const hitMesh = hits[0].object;
-    return (hitMesh.userData.layerId as string) ?? null;
+    const sorted = sortLayerHitsTopmost(above);
+    for (const c of sorted) {
+      if (isCandidateVisiblyHit(c, (cand) => this.isCandidatePixelOpaque(cand))) {
+        return c.layerId;
+      }
+    }
+    return null;
   }
 
   public projectClientToZPlane(clientX: number, clientY: number, zDepth: number): { x: number; y: number } | null {
@@ -1299,6 +1761,10 @@ export class DesignocreateRenderer {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.userData.layerId = layer.id;
 
+    const shadowMat = buildShadowShaderMaterial(built.texture);
+    const shadowMesh = new THREE.Mesh(geo, shadowMat);
+    shadowMesh.visible = false;
+
     const edgeSource = new THREE.PlaneGeometry(built.contentWidth, built.contentHeight);
     const edgeGeo = new THREE.EdgesGeometry(edgeSource);
     edgeSource.dispose();
@@ -1312,6 +1778,7 @@ export class DesignocreateRenderer {
     outline.visible = false;
     mesh.add(outline);
 
+    this.scene.add(shadowMesh);
     this.scene.add(mesh);
 
     const videoBuilt = built as {
@@ -1321,6 +1788,7 @@ export class DesignocreateRenderer {
     const node: LayerNode = {
       id: layer.id,
       mesh,
+      shadowMesh,
       outline,
       signature: built.signature,
       worldWidth: built.worldWidth,
@@ -1525,6 +1993,7 @@ export class DesignocreateRenderer {
     const newGeo = new THREE.PlaneGeometry(built.worldWidth, built.worldHeight);
     const edgeSource = new THREE.PlaneGeometry(built.contentWidth, built.contentHeight);
     node.mesh.geometry = newGeo;
+    node.shadowMesh.geometry = newGeo;
     node.outline.geometry = new THREE.EdgesGeometry(edgeSource);
     edgeSource.dispose();
     const u = node.mesh.material.uniforms as LayerShaderUniforms;
@@ -1532,6 +2001,10 @@ export class DesignocreateRenderer {
     const img = built.texture.image as HTMLCanvasElement | undefined;
     u.uTexSize.value.set(img?.width || 512, img?.height || 512);
     node.mesh.material.needsUpdate = true;
+
+    const su = node.shadowMesh.material.uniforms as ShadowShaderUniforms;
+    su.uMap.value = built.texture;
+    su.uTexSize.value.set(img?.width || 512, img?.height || 512);
 
     node.baseTexture = built.texture;
     node.worldWidth = built.worldWidth;
@@ -1552,9 +2025,11 @@ export class DesignocreateRenderer {
   }
 
   private disposeNode(node: LayerNode): void {
+    this.scene.remove(node.shadowMesh);
     this.scene.remove(node.mesh);
     node.mesh.geometry.dispose();
     node.mesh.material.dispose();
+    node.shadowMesh.material.dispose();
     node.outline.geometry.dispose();
     node.outline.material.dispose();
     node.baseTexture.dispose();

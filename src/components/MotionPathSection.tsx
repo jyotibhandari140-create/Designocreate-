@@ -275,6 +275,105 @@ export const MotionPathSection: React.FC<MotionPathSectionProps> = ({
             </div>
           </div>
 
+          {/* Bezier Curve & Anchor Controls */}
+          <div className="space-y-1.5 pt-1 border-t border-[#1E2B44]">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] text-[#93A3BD]">
+                Curve Points ({mp.path.points.length})
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="motion-path-smooth-all"
+                  onClick={() => {
+                    const pts = mp.path.points;
+                    const nextPts = pts.map((pt, i) => {
+                      const prev = pts[(i - 1 + pts.length) % pts.length];
+                      const next = pts[(i + 1) % pts.length];
+                      const dx = (next.x - prev.x) * 0.25;
+                      const dy = (next.y - prev.y) * 0.25;
+                      return {
+                        ...pt,
+                        inX: roundTo(-dx, 2),
+                        inY: roundTo(-dy, 2),
+                        outX: roundTo(dx, 2),
+                        outY: roundTo(dy, 2),
+                      };
+                    });
+                    onUpdateMotionPath({ path: { ...mp.path, points: nextPts } }, true);
+                  }}
+                  className="h-5 px-1.5 rounded bg-[#121A2B] border border-[#23314C] text-[9px] text-[#23E2B8] hover:bg-[#182338]"
+                >
+                  Smooth
+                </button>
+                <button
+                  type="button"
+                  data-testid="motion-path-linear-all"
+                  onClick={() => {
+                    const nextPts = mp.path.points.map((pt) => ({
+                      ...pt,
+                      inX: 0,
+                      inY: 0,
+                      outX: 0,
+                      outY: 0,
+                    }));
+                    onUpdateMotionPath({ path: { ...mp.path, points: nextPts } }, true);
+                  }}
+                  className="h-5 px-1.5 rounded bg-[#121A2B] border border-[#23314C] text-[9px] text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                >
+                  Corner
+                </button>
+              </div>
+            </div>
+            <div className="max-h-24 overflow-y-auto space-y-1 pr-0.5">
+              {mp.path.points.map((pt, idx) => (
+                <div key={pt.id} className="grid grid-cols-5 gap-1 items-center text-[10px]">
+                  <span className="text-[#93A3BD] font-mono">P{idx + 1}</span>
+                  <input
+                    type="number"
+                    step={0.2}
+                    aria-label={`Point ${idx + 1} X`}
+                    value={roundTo(pt.x, 2)}
+                    onChange={(e) => {
+                      const vx = Number(e.target.value);
+                      if (!Number.isFinite(vx)) return;
+                      onUpdateMotionPath(
+                        {
+                          path: {
+                            ...mp.path,
+                            points: mp.path.points.map((p) => (p.id === pt.id ? { ...p, x: vx } : p)),
+                          },
+                        },
+                        true,
+                      );
+                    }}
+                    className="col-span-2 h-6 px-1.5 rounded bg-[#0E1422] border border-[#23314C] text-[#EEF2F7] font-mono"
+                  />
+                  <input
+                    type="number"
+                    step={0.2}
+                    aria-label={`Point ${idx + 1} Y`}
+                    value={roundTo(pt.y, 2)}
+                    onChange={(e) => {
+                      const vy = Number(e.target.value);
+                      if (!Number.isFinite(vy)) return;
+                      onUpdateMotionPath(
+                        {
+                          path: {
+                            ...mp.path,
+                            points: mp.path.points.map((p) => (p.id === pt.id ? { ...p, y: vy } : p)),
+                          },
+                        },
+                        true,
+                      );
+                    }}
+                    className="col-span-2 h-6 px-1.5 rounded bg-[#0E1422] border border-[#23314C] text-[#EEF2F7] font-mono"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
           {mp.autoOrient && (
             <div className="space-y-1">
               <div className="flex items-center justify-between">

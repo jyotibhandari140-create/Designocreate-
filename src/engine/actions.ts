@@ -57,6 +57,7 @@ export interface ApplyActionOptions {
   projectDuration: number;
   intensity: number; // 0.25..2.0
   easing: EasingType;
+  motionBlur?: boolean;
 }
 
 /**
@@ -329,6 +330,33 @@ export function applyAnimationActionToLayer(
         [t1, 0],
       ]);
       break;
+  }
+
+  const MOTION_ACTION_IDS = new Set([
+    'slideLeft',
+    'slideRight',
+    'slideUp',
+    'slideDown',
+    'zoomIn',
+    'spinIn',
+    'popIn',
+    'shake',
+    'spin360',
+    'swing',
+    'popOut',
+    'slideAwayRight',
+    'slideAwayDown',
+    'zoomOut',
+    'spinOut',
+  ]);
+
+  if (options.motionBlur && MOTION_ACTION_IDS.has(actionId)) {
+    const blurPeak = Math.min(85, Math.round(42 * k));
+    setFxTrack('motionBlur', [
+      [t0, 0],
+      [mid, blurPeak, 'easeInOut'],
+      [t1, 0, 'easeOut'],
+    ]);
   }
 
   return {

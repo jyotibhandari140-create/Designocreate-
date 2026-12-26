@@ -112,12 +112,14 @@ export const StageContextMenu: React.FC<StageContextMenuProps> = ({
             <button
               type="button"
               role="menuitem"
+              disabled={hitLayer.locked}
               data-testid="stage-menu-edit-text"
               onClick={() => {
+                if (hitLayer.locked) return;
                 onClose();
                 onEditText();
               }}
-              className="w-full min-h-[34px] px-2.5 rounded-lg hover:bg-[#182338] flex items-center gap-2.5 text-left text-[#23E2B8] transition-colors"
+              className="w-full min-h-[34px] px-2.5 rounded-lg hover:bg-[#182338] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-left text-[#23E2B8] transition-colors"
             >
               <Type className="w-3.5 h-3.5 shrink-0" />
               <span>Edit Text</span>
@@ -128,12 +130,14 @@ export const StageContextMenu: React.FC<StageContextMenuProps> = ({
             <button
               type="button"
               role="menuitem"
+              disabled={hitLayer.locked}
               data-testid="stage-menu-crop"
               onClick={() => {
+                if (hitLayer.locked) return;
                 onClose();
                 onCrop(hitLayer.id);
               }}
-              className="w-full min-h-[34px] px-2.5 rounded-lg hover:bg-[#182338] flex items-center gap-2.5 text-left text-[#23E2B8] transition-colors"
+              className="w-full min-h-[34px] px-2.5 rounded-lg hover:bg-[#182338] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-left text-[#23E2B8] transition-colors"
             >
               <Crop className="w-3.5 h-3.5 shrink-0" />
               <span>Crop</span>

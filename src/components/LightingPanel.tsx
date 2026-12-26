@@ -198,22 +198,68 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
       <div className="p-2.5 rounded-lg bg-[#101829] border border-[#23314C] space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-[#EEF2F7]">Key Light</span>
-          <input
-            type="color"
-            aria-label="Key light color"
-            value={cfg.keyColor}
-            onChange={(e) =>
-              onUpdateLighting({ keyColor: e.target.value, preset: 'custom' }, true)
-            }
-            className="w-7 h-5 rounded border border-[#23314C] bg-transparent cursor-pointer"
-          />
+          <div className="flex items-center gap-1.5">
+            <div className="flex rounded bg-[#0E1422] border border-[#23314C] p-0.5 text-[9px] font-semibold">
+              <button
+                type="button"
+                data-testid="key-mode-angles"
+                aria-pressed={!cfg.useKeyPosition}
+                onClick={() =>
+                  onUpdateLighting({ useKeyPosition: false, preset: 'custom' }, true)
+                }
+                className={`px-1.5 py-0.5 rounded ${
+                  !cfg.useKeyPosition
+                    ? 'bg-[#23E2B8] text-[#090D16]'
+                    : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                }`}
+              >
+                Angles
+              </button>
+              <button
+                type="button"
+                data-testid="key-mode-position"
+                aria-pressed={Boolean(cfg.useKeyPosition)}
+                onClick={() =>
+                  onUpdateLighting({ useKeyPosition: true, preset: 'custom' }, true)
+                }
+                className={`px-1.5 py-0.5 rounded ${
+                  cfg.useKeyPosition
+                    ? 'bg-[#23E2B8] text-[#090D16]'
+                    : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                }`}
+              >
+                3D Pos
+              </button>
+            </div>
+            <input
+              type="color"
+              aria-label="Key light color"
+              value={cfg.keyColor}
+              onChange={(e) =>
+                onUpdateLighting({ keyColor: e.target.value, preset: 'custom' }, true)
+              }
+              className="w-7 h-5 rounded border border-[#23314C] bg-transparent cursor-pointer"
+            />
+          </div>
         </div>
         {renderKfSlider('keyIntensity', 'Key Intensity', 0, 2.2, 0.02, '')}
-        {renderPlainSlider('Key Angle X', cfg.keyAngleX, -85, 85, 1, '°', (v, commit) =>
-          onUpdateLighting({ keyAngleX: v, preset: 'custom' }, commit),
-        )}
-        {renderPlainSlider('Key Angle Y', cfg.keyAngleY, -85, 85, 1, '°', (v, commit) =>
-          onUpdateLighting({ keyAngleY: v, preset: 'custom' }, commit),
+        {!cfg.useKeyPosition ? (
+          <>
+            {renderKfSlider('keyAngleX', 'Key Angle X', -85, 85, 1, '°')}
+            {renderKfSlider('keyAngleY', 'Key Angle Y', -85, 85, 1, '°')}
+          </>
+        ) : (
+          <>
+            {renderPlainSlider('Key Pos X', cfg.keyPosX, -20, 20, 0.5, '', (v, commit) =>
+              onUpdateLighting({ keyPosX: v, preset: 'custom' }, commit),
+            )}
+            {renderPlainSlider('Key Pos Y', cfg.keyPosY, -20, 20, 0.5, '', (v, commit) =>
+              onUpdateLighting({ keyPosY: v, preset: 'custom' }, commit),
+            )}
+            {renderPlainSlider('Key Pos Z', cfg.keyPosZ, 0.5, 25, 0.5, '', (v, commit) =>
+              onUpdateLighting({ keyPosZ: v, preset: 'custom' }, commit),
+            )}
+          </>
         )}
       </div>
 
@@ -274,14 +320,63 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
         {cfg.spotlightEnabled && (
           <>
             {renderKfSlider('spotlightIntensity', 'Spot Intensity', 0, 2.2, 0.02, '')}
-            {renderPlainSlider('Spot X', cfg.spotlightX, -10, 10, 0.1, '', (v, commit) =>
-              onUpdateLighting({ spotlightX: v, preset: 'custom' }, commit),
-            )}
-            {renderPlainSlider('Spot Y', cfg.spotlightY, -6, 6, 0.1, '', (v, commit) =>
-              onUpdateLighting({ spotlightY: v, preset: 'custom' }, commit),
+            {renderKfSlider('spotlightX', 'Spot X', -10, 10, 0.1, '')}
+            {renderKfSlider('spotlightY', 'Spot Y', -6, 6, 0.1, '')}
+            {renderPlainSlider('Spot Z', cfg.spotlightZ, 1, 20, 0.2, '', (v, commit) =>
+              onUpdateLighting({ spotlightZ: v, preset: 'custom' }, commit),
             )}
             {renderPlainSlider('Spot Radius', cfg.spotlightRadius, 2, 18, 0.2, '', (v, commit) =>
               onUpdateLighting({ spotlightRadius: v, preset: 'custom' }, commit),
+            )}
+            {renderPlainSlider('Spot Softness', cfg.spotlightSoftness, 0, 100, 1, '%', (v, commit) =>
+              onUpdateLighting({ spotlightSoftness: v, preset: 'custom' }, commit),
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Cast Shadows */}
+      <div className="p-2.5 rounded-lg bg-[#101829] border border-[#23314C] space-y-3" data-testid="lighting-shadows-card">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-[#EEF2F7]">Cast Shadows</span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="color"
+              aria-label="Shadow color"
+              value={cfg.shadowColor}
+              onChange={(e) =>
+                onUpdateLighting({ shadowColor: e.target.value, preset: 'custom' }, true)
+              }
+              className="w-7 h-5 rounded border border-[#23314C] bg-transparent cursor-pointer"
+            />
+            <button
+              type="button"
+              data-testid="shadow-toggle"
+              aria-pressed={cfg.shadowEnabled}
+              onClick={() =>
+                onUpdateLighting(
+                  { shadowEnabled: !cfg.shadowEnabled, preset: 'custom' },
+                  true,
+                )
+              }
+              className={`h-6 px-2 rounded text-[10px] font-semibold border ${
+                cfg.shadowEnabled
+                  ? 'bg-[#23E2B8] border-[#23E2B8] text-[#090D16]'
+                  : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD]'
+              }`}
+            >
+              {cfg.shadowEnabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        </div>
+        {cfg.shadowEnabled && (
+          <>
+            {renderKfSlider('shadowIntensity', 'Shadow Opacity', 0, 100, 1, '%')}
+            {renderPlainSlider('Shadow Softness', cfg.shadowBlur, 0, 100, 1, '%', (v, commit) =>
+              onUpdateLighting({ shadowBlur: v, preset: 'custom' }, commit),
+            )}
+            {renderPlainSlider('Shadow Offset', cfg.shadowDistance, 0, 100, 1, '%', (v, commit) =>
+              onUpdateLighting({ shadowDistance: v, preset: 'custom' }, commit),
             )}
           </>
         )}

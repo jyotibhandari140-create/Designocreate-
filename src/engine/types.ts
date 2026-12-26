@@ -70,6 +70,8 @@ export type TextAnimationType =
   | 'fadeByWord'
   | 'fadeByChar'
   | 'slideUpChars'
+  | 'slideDownChars'
+  | 'zoomInChars'
   | 'wave'
   | 'bounceChars'
   | 'scramble'
@@ -99,10 +101,16 @@ export type CameraAnimatableProperty =
   | 'x'
   | 'y'
   | 'z'
+  | 'rotX'
+  | 'rotY'
   | 'targetX'
   | 'targetY'
   | 'targetZ'
   | 'fov'
+  | 'zoom'
+  | 'perspective'
+  | 'focusDistance'
+  | 'focusBlur'
   | 'roll'
   | 'shake';
 
@@ -117,6 +125,8 @@ export interface ColorWheelValue {
 
 export type EffectAnimatableProperty =
   | 'blur'
+  | 'motionBlur'
+  | 'motionBlurAngle'
   | 'brightness'
   | 'contrast'
   | 'exposure'
@@ -129,19 +139,32 @@ export type EffectAnimatableProperty =
   | 'sepia'
   | 'invert'
   | 'glow'
-  | 'vignette';
+  | 'vignette'
+  | 'filmGrain'
+  | 'chromaticAberration'
+  | 'distortion'
+  | 'distortionScale';
 
 export type LightingAnimatableProperty =
   | 'ambientIntensity'
   | 'keyIntensity'
+  | 'keyAngleX'
+  | 'keyAngleY'
   | 'rimIntensity'
   | 'exposure'
-  | 'spotlightIntensity';
+  | 'spotlightIntensity'
+  | 'spotlightX'
+  | 'spotlightY'
+  | 'shadowIntensity';
 
 export type TrackMap<K extends string> = Partial<Record<K, Keyframe[]>>;
 
+export type DistortionType = 'wave' | 'bulge' | 'ripple' | 'twist';
+
 export interface LayerEffects {
   blur: number; // 0..24 px
+  motionBlur?: number; // 0..100 %
+  motionBlurAngle?: number; // -180..180 deg
   brightness: number; // 0..200 %
   contrast: number; // 0..200 %
   exposure?: number; // -100..100 (maps to -2..+2 EV stops)
@@ -156,6 +179,13 @@ export interface LayerEffects {
   glow: number; // 0..100 %
   glowColor: string; // hex
   vignette: number; // 0..100 %
+  filmGrain?: number; // 0..100 %
+  filmGrainSize?: number; // 1..4 px
+  chromaticAberration?: number; // 0..100 %
+  chromaticAngle?: number; // -180..180 deg
+  distortion?: number; // 0..100 %
+  distortionType?: DistortionType;
+  distortionScale?: number; // 1..20
   shadowsWheel?: ColorWheelValue;
   midtonesWheel?: ColorWheelValue;
   highlightsWheel?: ColorWheelValue;
@@ -483,20 +513,62 @@ export type Layer =
   | CompositionLayer
   | StickmanLayer;
 
+export type CameraMoveId =
+  | 'none'
+  | 'dollyZoom'
+  | 'wide'
+  | 'medium'
+  | 'closeUp'
+  | 'layerStack'
+  | 'layerStackBelow'
+  | 'layerDrift'
+  | 'scrollUpLeaving'
+  | 'scrollUpArriving'
+  | 'scrollDownLeaving'
+  | 'scrollDownArriving'
+  | 'scrollPageThenPushIn'
+  | 'scrollDownAndPushIn'
+  | 'creepAndDrift'
+  | 'breathingIdle'
+  | 'handheldDocumentary'
+  | 'slowRoll'
+  | 'shakeSlowPush'
+  | 'parallaxOrbit';
+
+export type CameraMoveDirection = 'in' | 'out' | 'left' | 'right' | 'up' | 'down';
+
+export interface CameraMoveConfig {
+  moveId: CameraMoveId;
+  direction?: CameraMoveDirection;
+  intensity: number; // 0.25..2.0
+  speed: number; // 0.25..3.0
+  startTime: number; // seconds
+  endTime: number; // seconds
+  affectedProps?: CameraAnimatableProperty[];
+  baseSnapshot?: Partial<CameraState>;
+}
+
 export interface CameraState {
   x: number;
   y: number;
   z: number;
+  rotX?: number; // Pitch degrees (-60..60)
+  rotY?: number; // Yaw degrees (-60..60)
   targetX: number;
   targetY: number;
   targetZ?: number; // depth look-at point
   fov: number; // vertical degrees
-  roll?: number; // Dutch angle degrees (-45..45)
+  zoom?: number; // optical zoom % (25..400, default 100)
+  perspective?: number; // depth perspective strength % (0..200, default 100)
+  focusDistance?: number; // focal plane distance in world units (1..30)
+  focusBlur?: number; // depth-of-field blur amount (0..100%)
+  roll?: number; // Rotation Z / Dutch angle degrees (-180..180)
   shake?: number; // handheld camera shake intensity (0..100)
 }
 
 export interface CameraRig extends CameraState {
   keyframes: TrackMap<CameraAnimatableProperty>;
+  cameraMove?: CameraMoveConfig;
 }
 
 export type LightingPreset =
@@ -518,6 +590,10 @@ export interface LightingConfig {
   keyIntensity: number; // 0..2.5
   keyAngleX: number; // -90..90 deg
   keyAngleY: number; // -90..90 deg
+  keyPosX?: number; // -12..12 world units
+  keyPosY?: number; // -12..12 world units
+  keyPosZ?: number; // 2..20 world units
+  useKeyPosition?: boolean;
   rimColor: string;
   rimIntensity: number; // 0..2.0
   rimAngle: number; // -180..180 deg
@@ -526,7 +602,14 @@ export interface LightingConfig {
   spotlightIntensity: number; // 0..2.0
   spotlightX: number; // -10..10 world units
   spotlightY: number; // -6..6 world units
+  spotlightZ?: number; // 2..20 world units
   spotlightRadius: number; // 2..18 world units
+  spotlightSoftness?: number; // 0..100 %
+  shadowEnabled?: boolean;
+  shadowIntensity?: number; // 0..100 %
+  shadowBlur?: number; // 0..100 %
+  shadowDistance?: number; // 0..100 %
+  shadowColor?: string;
   keyframes?: TrackMap<LightingAnimatableProperty>;
 }
 
@@ -617,33 +700,54 @@ export const CAMERA_ANIMATABLE_PROPS: readonly CameraAnimatableProperty[] = [
   'x',
   'y',
   'z',
+  'rotX',
+  'rotY',
+  'roll',
   'targetX',
   'targetY',
   'targetZ',
+  'zoom',
   'fov',
-  'roll',
+  'perspective',
+  'focusDistance',
+  'focusBlur',
   'shake',
 ] as const;
 
 export const EFFECT_ANIMATABLE_PROPS: readonly EffectAnimatableProperty[] = [
   'blur',
+  'motionBlur',
+  'motionBlurAngle',
   'brightness',
   'contrast',
+  'exposure',
   'saturate',
+  'vibrance',
+  'temperature',
+  'tint',
   'hueRotate',
   'grayscale',
   'sepia',
   'invert',
   'glow',
   'vignette',
+  'filmGrain',
+  'chromaticAberration',
+  'distortion',
+  'distortionScale',
 ] as const;
 
 export const LIGHTING_ANIMATABLE_PROPS: readonly LightingAnimatableProperty[] = [
   'ambientIntensity',
   'keyIntensity',
+  'keyAngleX',
+  'keyAngleY',
   'rimIntensity',
   'exposure',
   'spotlightIntensity',
+  'spotlightX',
+  'spotlightY',
+  'shadowIntensity',
 ] as const;
 
 export const PROPERTY_LABELS: Record<LayerAnimatableProperty, string> = {
@@ -656,19 +760,27 @@ export const PROPERTY_LABELS: Record<LayerAnimatableProperty, string> = {
 };
 
 export const CAMERA_PROPERTY_LABELS: Record<CameraAnimatableProperty, string> = {
-  x: 'Camera X',
-  y: 'Camera Y',
-  z: 'Camera Distance Z',
+  x: 'Position X',
+  y: 'Position Y',
+  z: 'Position Z',
+  rotX: 'Rotation X (Pitch)',
+  rotY: 'Rotation Y (Yaw)',
+  roll: 'Rotation Z (Roll)',
   targetX: 'Look At X',
   targetY: 'Look At Y',
   targetZ: 'Look At Z',
+  zoom: 'Zoom',
   fov: 'Field of View',
-  roll: 'Camera Roll',
+  perspective: 'Perspective & Depth',
+  focusDistance: 'Focus Distance',
+  focusBlur: 'Depth Blur (DOF)',
   shake: 'Handheld Shake',
 };
 
 export const EFFECT_PROPERTY_LABELS: Record<EffectAnimatableProperty, string> = {
-  blur: 'Gaussian Blur',
+  blur: 'Blur',
+  motionBlur: 'Motion Blur',
+  motionBlurAngle: 'Motion Angle',
   brightness: 'Brightness',
   contrast: 'Contrast',
   exposure: 'Exposure',
@@ -680,16 +792,25 @@ export const EFFECT_PROPERTY_LABELS: Record<EffectAnimatableProperty, string> = 
   grayscale: 'Grayscale',
   sepia: 'Sepia',
   invert: 'Invert',
-  glow: 'Glow Intensity',
+  glow: 'Glow / Bloom',
   vignette: 'Vignette',
+  filmGrain: 'Film Grain',
+  chromaticAberration: 'Chromatic Aberration',
+  distortion: 'Distortion',
+  distortionScale: 'Distortion Scale',
 };
 
 export const LIGHTING_PROPERTY_LABELS: Record<LightingAnimatableProperty, string> = {
   exposure: 'Exposure',
   ambientIntensity: 'Ambient Light',
   keyIntensity: 'Key Light',
+  keyAngleX: 'Key Angle X',
+  keyAngleY: 'Key Angle Y',
   rimIntensity: 'Rim Light',
   spotlightIntensity: 'Spotlight',
+  spotlightX: 'Spotlight X',
+  spotlightY: 'Spotlight Y',
+  shadowIntensity: 'Shadow Intensity',
 };
 
 export const ASPECT_RATIO_PRESETS: Record<
