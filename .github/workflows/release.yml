@@ -61,7 +61,7 @@ jobs:
             build_cmd: bun run build:win
             artifact_glob: desktop/release/*.exe
           - platform: macos
-            os: macos-latest
+            os: macos-15-intel
             build_cmd: bun run build:mac
             artifact_glob: desktop/release/*.dmg
           - platform: linux
