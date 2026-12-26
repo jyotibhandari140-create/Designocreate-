@@ -382,3 +382,74 @@ export function extendCompositionDurationNonDestructive(
     duration: safeDuration,
   };
 }
+
+export function clientXToTimelineTime(params: {
+  clientX: number;
+  scrollerLeft: number;
+  scrollLeft: number;
+  labelColWidth: number;
+  pxPerSec: number;
+  duration: number;
+  fps: number;
+  snap: boolean;
+}): number {
+  const {
+    clientX,
+    scrollerLeft,
+    scrollLeft,
+    labelColWidth,
+    pxPerSec,
+    duration,
+    fps,
+    snap,
+  } = params;
+  const trackOffsetX = clientX - scrollerLeft + scrollLeft - labelColWidth;
+  const raw = clamp(trackOffsetX / Math.max(0.5, pxPerSec), 0, Math.max(0, duration));
+  return snapTimeToFrame(raw, fps, snap);
+}
+
+export function computeKeyframeDragTime(params: {
+  startClientX: number;
+  currentClientX: number;
+  startScrollLeft: number;
+  currentScrollLeft: number;
+  originTime: number;
+  pxPerSec: number;
+  duration: number;
+  fps: number;
+  snap: boolean;
+}): number {
+  const {
+    startClientX,
+    currentClientX,
+    startScrollLeft,
+    currentScrollLeft,
+    originTime,
+    pxPerSec,
+    duration,
+    fps,
+    snap,
+  } = params;
+  const dx = currentClientX - startClientX + (currentScrollLeft - startScrollLeft);
+  const raw = clamp(originTime + dx / Math.max(0.5, pxPerSec), 0, Math.max(0, duration));
+  return snapTimeToFrame(raw, fps, snap);
+}
+
+export function computeScrubAutoScrollDelta(params: {
+  clientX: number;
+  scrollerLeft: number;
+  scrollerRight: number;
+  labelColWidth: number;
+  scrollLeft: number;
+}): number {
+  const { clientX, scrollerLeft, scrollerRight, labelColWidth, scrollLeft } = params;
+  if (clientX > scrollerRight - 28) {
+    return Math.min(28, Math.max(4, (clientX - (scrollerRight - 28)) * 0.7));
+  }
+  const leftThreshold = scrollerLeft + labelColWidth + 24;
+  if (clientX < leftThreshold && scrollLeft > 0) {
+    return -Math.min(scrollLeft, Math.max(4, (leftThreshold - clientX) * 0.6));
+  }
+  return 0;
+}
+

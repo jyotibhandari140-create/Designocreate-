@@ -1,14 +1,25 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { evaluateCamera, evaluateLayer, getStageDimensions } from '../engine/animation';
+import {
+  DEFAULT_LAYER_EFFECTS,
+  evaluateCamera,
+  evaluateLayer,
+  evaluateLayerEffects,
+  evaluateLighting,
+  getStageDimensions,
+} from '../engine/animation';
+import { wheelToRgbOffset } from '../engine/colorGrading';
+import { evaluateLayerTransition } from '../engine/transitions';
 import { resolveVideoSampleTime } from '../engine/timelineMath';
 import type {
   AspectRatio,
   CompositionLayer,
   ImageLayer,
   Layer,
+  LightingConfig,
   Project,
   ShapeLayer,
+  StickmanLayer,
   TextLayer,
   VideoLayer,
 } from '../engine/types';
@@ -17,29 +28,511 @@ import {
   buildCompositionLayerTexture,
   buildImageLayerTexture,
   buildShapeLayerTexture,
+  buildStickmanLayerTexture,
   buildTextLayerTexture,
   buildVideoLayerTexture,
   getCompositionSignature,
   getImageSignature,
   getShapeSignature,
+  getStickmanSignature,
   getTextSignature,
   getVideoSignature,
   loadImageElement,
   paintVideoFrameToCanvas,
 } from './layerTextures';
 
+interface LayerShaderUniforms {
+  [uniform: string]: THREE.IUniform<unknown>;
+  uMap: THREE.IUniform<THREE.Texture>;
+  uTexSize: THREE.IUniform<THREE.Vector2>;
+  uOpacity: THREE.IUniform<number>;
+  uBlur: THREE.IUniform<number>;
+  uBrightness: THREE.IUniform<number>;
+  uContrast: THREE.IUniform<number>;
+  uExposure: THREE.IUniform<number>;
+  uSaturate: THREE.IUniform<number>;
+  uVibrance: THREE.IUniform<number>;
+  uTemperature: THREE.IUniform<number>;
+  uTint: THREE.IUniform<number>;
+  uHueRotate: THREE.IUniform<number>;
+  uShadowsRgb: THREE.IUniform<THREE.Vector3>;
+  uShadowsLum: THREE.IUniform<number>;
+  uMidtonesRgb: THREE.IUniform<THREE.Vector3>;
+  uMidtonesLum: THREE.IUniform<number>;
+  uHighlightsRgb: THREE.IUniform<THREE.Vector3>;
+  uHighlightsLum: THREE.IUniform<number>;
+  uGrayscale: THREE.IUniform<number>;
+  uSepia: THREE.IUniform<number>;
+  uInvert: THREE.IUniform<number>;
+  uGlow: THREE.IUniform<number>;
+  uGlowColor: THREE.IUniform<THREE.Color>;
+  uVignette: THREE.IUniform<number>;
+  uLightActive: THREE.IUniform<number>;
+  uAmbientColor: THREE.IUniform<THREE.Color>;
+  uAmbientIntensity: THREE.IUniform<number>;
+  uKeyColor: THREE.IUniform<THREE.Color>;
+  uKeyIntensity: THREE.IUniform<number>;
+  uKeyDir: THREE.IUniform<THREE.Vector3>;
+  uRimColor: THREE.IUniform<THREE.Color>;
+  uRimIntensity: THREE.IUniform<number>;
+  uRimDir: THREE.IUniform<THREE.Vector3>;
+  uSpotEnabled: THREE.IUniform<number>;
+  uSpotColor: THREE.IUniform<THREE.Color>;
+  uSpotIntensity: THREE.IUniform<number>;
+  uSpotPos: THREE.IUniform<THREE.Vector2>;
+  uSpotRadius: THREE.IUniform<number>;
+  uTransitionActive: THREE.IUniform<number>;
+  uTransitionCode: THREE.IUniform<number>;
+  uTransitionProgress: THREE.IUniform<number>;
+  uMaskEnabled: THREE.IUniform<number>;
+  uMaskType: THREE.IUniform<number>;
+  uMaskPos: THREE.IUniform<THREE.Vector2>;
+  uMaskSize: THREE.IUniform<THREE.Vector2>;
+  uMaskRot: THREE.IUniform<number>;
+  uMaskFeather: THREE.IUniform<number>;
+  uMaskExpansion: THREE.IUniform<number>;
+  uMaskInvert: THREE.IUniform<number>;
+  uMaskOpacity: THREE.IUniform<number>;
+}
+
+const LAYER_VERTEX_SHADER = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPosition.xyz;
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`;
+
+const LAYER_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform vec2 uTexSize;
+  uniform float uOpacity;
+  uniform float uBlur;
+  uniform float uBrightness;
+  uniform float uContrast;
+  uniform float uExposure;
+  uniform float uSaturate;
+  uniform float uVibrance;
+  uniform float uTemperature;
+  uniform float uTint;
+  uniform float uHueRotate;
+  uniform vec3 uShadowsRgb;
+  uniform float uShadowsLum;
+  uniform vec3 uMidtonesRgb;
+  uniform float uMidtonesLum;
+  uniform vec3 uHighlightsRgb;
+  uniform float uHighlightsLum;
+  uniform float uGrayscale;
+  uniform float uSepia;
+  uniform float uInvert;
+  uniform float uGlow;
+  uniform vec3 uGlowColor;
+  uniform float uVignette;
+
+  uniform float uLightActive;
+  uniform vec3 uAmbientColor;
+  uniform float uAmbientIntensity;
+  uniform vec3 uKeyColor;
+  uniform float uKeyIntensity;
+  uniform vec3 uKeyDir;
+  uniform vec3 uRimColor;
+  uniform float uRimIntensity;
+  uniform vec3 uRimDir;
+  uniform float uSpotEnabled;
+  uniform vec3 uSpotColor;
+  uniform float uSpotIntensity;
+  uniform vec2 uSpotPos;
+  uniform float uSpotRadius;
+
+  uniform float uTransitionActive;
+  uniform float uTransitionCode;
+  uniform float uTransitionProgress;
+  uniform float uMaskEnabled;
+  uniform float uMaskType;
+  uniform vec2 uMaskPos;
+  uniform vec2 uMaskSize;
+  uniform float uMaskRot;
+  uniform float uMaskFeather;
+  uniform float uMaskExpansion;
+  uniform float uMaskInvert;
+  uniform float uMaskOpacity;
+
+  varying vec2 vUv;
+  varying vec3 vWorldPos;
+
+  vec3 linearToSrgbApprox(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+  }
+  vec3 srgbToLinearApprox(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(2.2));
+  }
+
+  vec3 rotateHue(vec3 col, float angleRad) {
+    const vec3 k = vec3(0.57735, 0.57735, 0.57735);
+    float cosA = cos(angleRad);
+    return col * cosA + cross(k, col) * sin(angleRad) + k * dot(k, col) * (1.0 - cosA);
+  }
+
+  vec4 sampleBlurred(vec2 uv, float radiusPx) {
+    if (radiusPx <= 0.15) {
+      return texture2D(uMap, uv);
+    }
+    vec2 stepUv = radiusPx / max(uTexSize, vec2(64.0));
+    vec4 acc = texture2D(uMap, uv) * 0.22;
+    acc += texture2D(uMap, uv + vec2(stepUv.x, 0.0)) * 0.12;
+    acc += texture2D(uMap, uv - vec2(stepUv.x, 0.0)) * 0.12;
+    acc += texture2D(uMap, uv + vec2(0.0, stepUv.y)) * 0.12;
+    acc += texture2D(uMap, uv - vec2(0.0, stepUv.y)) * 0.12;
+    acc += texture2D(uMap, uv + stepUv * 0.72) * 0.075;
+    acc += texture2D(uMap, uv - stepUv * 0.72) * 0.075;
+    acc += texture2D(uMap, uv + vec2(stepUv.x, -stepUv.y) * 0.72) * 0.075;
+    acc += texture2D(uMap, uv + vec2(-stepUv.x, stepUv.y) * 0.72) * 0.075;
+    return acc;
+  }
+
+  void main() {
+    vec4 tex = sampleBlurred(vUv, uBlur * 1.45);
+    float alpha = tex.a * uOpacity;
+
+    // Optional soft outer glow halo sampled from nearby alpha
+    vec3 glowAccum = vec3(0.0);
+    float glowAlpha = 0.0;
+    if (uGlow > 0.005) {
+      vec2 gStep = (6.0 + uGlow * 22.0) / max(uTexSize, vec2(64.0));
+      float aSum = 0.0;
+      aSum += texture2D(uMap, vUv + vec2(gStep.x, 0.0)).a;
+      aSum += texture2D(uMap, vUv - vec2(gStep.x, 0.0)).a;
+      aSum += texture2D(uMap, vUv + vec2(0.0, gStep.y)).a;
+      aSum += texture2D(uMap, vUv - vec2(0.0, gStep.y)).a;
+      aSum += texture2D(uMap, vUv + gStep * 0.7).a;
+      aSum += texture2D(uMap, vUv - gStep * 0.7).a;
+      aSum += texture2D(uMap, vUv + vec2(gStep.x, -gStep.y) * 0.7).a;
+      aSum += texture2D(uMap, vUv + vec2(-gStep.x, gStep.y) * 0.7).a;
+      float avgA = aSum / 8.0;
+      glowAlpha = avgA * uGlow * 0.72 * uOpacity;
+      glowAccum = uGlowColor * uGlow * 0.85 * avgA;
+    }
+
+    float outAlpha = max(alpha, glowAlpha);
+
+    // Dynamic Layer Transitions (fade, wipe, iris, glitch, dissolve)
+    if (uTransitionActive > 0.5) {
+      if (uTransitionCode > 0.5 && uTransitionCode < 1.5) {
+        outAlpha *= uTransitionProgress;
+      } else if (uTransitionCode > 5.5 && uTransitionCode < 6.5) {
+        float wipeEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, vUv.x);
+        outAlpha *= (1.0 - wipeEdge);
+      } else if (uTransitionCode > 6.5 && uTransitionCode < 7.5) {
+        float wipeEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, 1.0 - vUv.y);
+        outAlpha *= (1.0 - wipeEdge);
+      } else if (uTransitionCode > 7.5 && uTransitionCode < 8.5) {
+        float a = (atan(vUv.y - 0.5, vUv.x - 0.5) + 3.14159265) / 6.2831853;
+        float rEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, a);
+        outAlpha *= (1.0 - rEdge);
+      } else if (uTransitionCode > 9.5 && uTransitionCode < 10.5) {
+        float d = distance(vUv, vec2(0.5)) * 1.4142;
+        float irisEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, d);
+        outAlpha *= (1.0 - irisEdge);
+      } else if (uTransitionCode > 11.5) {
+        float n = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453);
+        if (n > uTransitionProgress) discard;
+      } else {
+        outAlpha *= uTransitionProgress;
+      }
+    }
+
+    // Dynamic Layer Masking (shapes, feather, expansion, invert)
+    if (uMaskEnabled > 0.5) {
+      vec2 mCenter = vec2(0.5 + uMaskPos.x * 0.5, 0.5 - uMaskPos.y * 0.5);
+      vec2 dUv = (vUv - mCenter) * 2.0;
+      float radM = uMaskRot;
+      float cosM = cos(-radM);
+      float sinM = sin(-radM);
+      vec2 rUv = vec2(dUv.x * cosM - dUv.y * sinM, dUv.x * sinM + dUv.y * cosM);
+
+      float expF = 1.0 + uMaskExpansion / 100.0;
+      vec2 halfS = max(vec2(0.02), uMaskSize * expF);
+      float fNorm = max(0.001, uMaskFeather / 100.0);
+
+      float mDist = 0.0;
+      if (uMaskType > 0.5 && uMaskType < 1.5) {
+        mDist = length(rUv / halfS) - 1.0;
+      } else if (uMaskType > 1.5 && uMaskType < 2.5) {
+        vec2 q = max(vec2(0.0), abs(rUv) - halfS * 0.7);
+        mDist = length(q) - halfS.x * 0.3;
+      } else if (uMaskType > 2.5) {
+        float rStar = length(rUv);
+        float aStar = atan(rUv.y, rUv.x);
+        float starMod = 0.7 + 0.3 * cos(aStar * 5.0);
+        mDist = rStar / (halfS.x * starMod) - 1.0;
+      } else {
+        vec2 q = abs(rUv) - halfS;
+        mDist = max(q.x, q.y);
+      }
+
+      float mCov = 1.0 - smoothstep(0.0, fNorm, mDist);
+      if (uMaskInvert > 0.5) {
+        mCov = 1.0 - mCov;
+      }
+      float mOp = clamp(uMaskOpacity / 100.0, 0.0, 1.0);
+      outAlpha *= (1.0 - (1.0 - mCov) * mOp);
+    }
+
+    if (outAlpha < 0.003) discard;
+
+    // Perform intuitive non-destructive color grading in sRGB perceptual space
+    vec3 col = linearToSrgbApprox(tex.rgb);
+
+    // 1. Exposure (-2..+2 stops scaled gently for perceptual grading)
+    if (abs(uExposure) > 0.001) {
+      col *= pow(2.0, uExposure * 1.4);
+    }
+
+    // 2. White Balance: Temperature (cool blue <-> warm amber) & Tint (green <-> magenta)
+    if (abs(uTemperature) > 0.001 || abs(uTint) > 0.001) {
+      col.r += uTemperature * 0.22 + uTint * 0.10;
+      col.g += -uTint * 0.14;
+      col.b += -uTemperature * 0.22 + uTint * 0.10;
+    }
+
+    // 3. Three-Way Color Wheels (Shadows / Midtones / Highlights)
+    float lMask = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float wShadow = (1.0 - lMask) * (1.0 - lMask);
+    float wMid = 4.0 * lMask * (1.0 - lMask);
+    float wHigh = lMask * lMask;
+    col += (uShadowsRgb * 0.52 + vec3(uShadowsLum * 0.35)) * wShadow;
+    col += (uMidtonesRgb * 0.52 + vec3(uMidtonesLum * 0.35)) * wMid;
+    col += (uHighlightsRgb * 0.52 + vec3(uHighlightsLum * 0.35)) * wHigh;
+
+    // 4. Brightness & Contrast
+    col *= uBrightness;
+    col = (col - 0.5) * uContrast + 0.5;
+
+    // 5. Vibrance (gently lifts muted tones while preserving saturated hues)
+    if (abs(uVibrance) > 0.001) {
+      float lumV = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float maxC = max(col.r, max(col.g, col.b));
+      float minC = min(col.r, min(col.g, col.b));
+      float chroma = clamp(maxC - minC, 0.0, 1.0);
+      col = mix(vec3(lumV), col, 1.0 + uVibrance * (1.0 - chroma * 0.75));
+    }
+
+    // 6. Saturation
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(lum), col, uSaturate);
+
+    // 7. Hue Rotate
+    if (abs(uHueRotate) > 0.001) {
+      col = rotateHue(col, uHueRotate);
+    }
+
+    // Grayscale
+    if (uGrayscale > 0.001) {
+      float g = dot(col, vec3(0.299, 0.587, 0.114));
+      col = mix(col, vec3(g), uGrayscale);
+    }
+
+    // Sepia
+    if (uSepia > 0.001) {
+      vec3 sep = vec3(
+        dot(col, vec3(0.393, 0.769, 0.189)),
+        dot(col, vec3(0.349, 0.686, 0.168)),
+        dot(col, vec3(0.272, 0.534, 0.131))
+      );
+      col = mix(col, sep, uSepia);
+    }
+
+    // Invert
+    if (uInvert > 0.001) {
+      col = mix(col, vec3(1.0) - clamp(col, 0.0, 1.0), uInvert);
+    }
+
+    // Per-layer vignette
+    if (uVignette > 0.001) {
+      float d = length((vUv - 0.5) * 2.0);
+      float vig = smoothstep(0.45, 1.45, d);
+      col *= (1.0 - vig * uVignette * 0.85);
+    }
+
+    col = clamp(col, 0.0, 1.6);
+
+    // Convert back to linear for 2.5D lighting + final sRGB encoding
+    vec3 lin = srgbToLinearApprox(col);
+
+    // Add glow bloom (brighten edges + subtle tint over inner edge)
+    if (uGlow > 0.005) {
+      vec3 glowLin = uGlowColor;
+      lin = mix(glowLin * uGlow * 1.1, lin + glowAccum * 0.45, clamp(alpha / max(outAlpha, 0.001), 0.0, 1.0));
+    }
+
+    // 2.5D Studio Lighting Rig (ambient + directional key + rim edge + spotlight)
+    if (uLightActive > 0.5) {
+      vec3 normal = normalize(vec3(0.0, 0.0, 1.0));
+      vec3 lightSum = uAmbientColor * uAmbientIntensity;
+
+      // Key light with soft directional gradient across layer plane
+      float keyNdotL = max(0.25, dot(normal, normalize(uKeyDir)));
+      float planeShade = clamp(0.85 + (vUv.x - 0.5) * uKeyDir.x * 0.32 + (vUv.y - 0.5) * uKeyDir.y * 0.32, 0.45, 1.25);
+      lightSum += uKeyColor * uKeyIntensity * keyNdotL * planeShade;
+
+      // Rim edge highlight strongest toward light-facing layer rim
+      float rimEdge = smoothstep(0.2, 0.96, length((vUv - 0.5) * 2.0));
+      float rimSide = clamp(0.5 + dot(normalize(vUv - 0.5 + vec2(0.0001)), normalize(uRimDir.xy + vec2(0.0001))) * 0.5, 0.15, 1.0);
+      lightSum += uRimColor * uRimIntensity * (0.35 + rimEdge * 0.95) * rimSide;
+
+      // Radial world-space spotlight
+      if (uSpotEnabled > 0.5) {
+        float spotDist = length(vWorldPos.xy - uSpotPos);
+        float spotFalloff = 1.0 - smoothstep(0.0, max(0.5, uSpotRadius), spotDist);
+        lightSum += uSpotColor * uSpotIntensity * spotFalloff * spotFalloff;
+      }
+
+      lin *= max(vec3(0.04), lightSum);
+    }
+
+    gl_FragColor = vec4(max(lin, vec3(0.0)), outAlpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+function buildLayerShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMaterial {
+  const img = texture.image as HTMLCanvasElement | undefined;
+  const uniforms: LayerShaderUniforms = {
+    uMap: { value: texture },
+    uTexSize: { value: new THREE.Vector2(img?.width || 512, img?.height || 512) },
+    uOpacity: { value: 1 },
+    uBlur: { value: 0 },
+    uBrightness: { value: 1 },
+    uContrast: { value: 1 },
+    uExposure: { value: 0 },
+    uSaturate: { value: 1 },
+    uVibrance: { value: 0 },
+    uTemperature: { value: 0 },
+    uTint: { value: 0 },
+    uHueRotate: { value: 0 },
+    uShadowsRgb: { value: new THREE.Vector3(0, 0, 0) },
+    uShadowsLum: { value: 0 },
+    uMidtonesRgb: { value: new THREE.Vector3(0, 0, 0) },
+    uMidtonesLum: { value: 0 },
+    uHighlightsRgb: { value: new THREE.Vector3(0, 0, 0) },
+    uHighlightsLum: { value: 0 },
+    uGrayscale: { value: 0 },
+    uSepia: { value: 0 },
+    uInvert: { value: 0 },
+    uGlow: { value: 0 },
+    uGlowColor: { value: new THREE.Color(DEFAULT_LAYER_EFFECTS.glowColor) },
+    uVignette: { value: 0 },
+    uLightActive: { value: 0 },
+    uAmbientColor: { value: new THREE.Color('#D9ECFF') },
+    uAmbientIntensity: { value: 1 },
+    uKeyColor: { value: new THREE.Color('#FFF1DC') },
+    uKeyIntensity: { value: 0 },
+    uKeyDir: { value: new THREE.Vector3(0.4, 0.5, 0.75) },
+    uRimColor: { value: new THREE.Color('#23E2B8') },
+    uRimIntensity: { value: 0 },
+    uRimDir: { value: new THREE.Vector3(-0.7, -0.7, 0.2) },
+    uSpotEnabled: { value: 0 },
+    uSpotColor: { value: new THREE.Color('#FFFFFF') },
+    uSpotIntensity: { value: 0 },
+    uSpotPos: { value: new THREE.Vector2(0, 1) },
+    uSpotRadius: { value: 7.5 },
+    uTransitionActive: { value: 0 },
+    uTransitionCode: { value: 0 },
+    uTransitionProgress: { value: 1 },
+    uMaskEnabled: { value: 0 },
+    uMaskType: { value: 0 },
+    uMaskPos: { value: new THREE.Vector2(0, 0) },
+    uMaskSize: { value: new THREE.Vector2(1, 1) },
+    uMaskRot: { value: 0 },
+    uMaskFeather: { value: 0 },
+    uMaskExpansion: { value: 0 },
+    uMaskInvert: { value: 0 },
+    uMaskOpacity: { value: 100 },
+  };
+  return new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: LAYER_VERTEX_SHADER,
+    fragmentShader: LAYER_FRAGMENT_SHADER,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+function applyBlendMode(mat: THREE.ShaderMaterial, mode: Layer['blendMode']): void {
+  if (mode === 'additive') {
+    mat.blending = THREE.AdditiveBlending;
+  } else if (mode === 'multiply') {
+    mat.blending = THREE.MultiplyBlending;
+  } else if (mode === 'screen') {
+    mat.blending = THREE.CustomBlending;
+    mat.blendEquation = THREE.AddEquation;
+    mat.blendSrc = THREE.OneFactor;
+    mat.blendDst = THREE.OneMinusSrcColorFactor;
+  } else {
+    mat.blending = THREE.NormalBlending;
+  }
+}
+
+function isCustomLightingActive(lighting: LightingConfig | undefined): boolean {
+  if (!lighting || !lighting.enabled) return false;
+  return (
+    lighting.spotlightEnabled ||
+    lighting.keyIntensity > 0.01 ||
+    lighting.rimIntensity > 0.01 ||
+    Math.abs(lighting.ambientIntensity - 1.0) > 0.01 ||
+    (lighting.ambientColor || '#D9ECFF').toUpperCase() !== '#D9ECFF'
+  );
+}
+
 interface LayerNode {
   id: string;
-  mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   outline: THREE.LineSegments<THREE.EdgesGeometry, THREE.LineBasicMaterial>;
   signature: string;
   worldWidth: number;
   worldHeight: number;
+  contentWidth: number;
+  contentHeight: number;
   offsetX: number;
   offsetY: number;
   baseTexture: THREE.CanvasTexture;
   videoCanvas?: HTMLCanvasElement;
   videoCtx?: CanvasRenderingContext2D;
+}
+
+export interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+export interface LayerScreenGeometry {
+  visible: boolean;
+  center: ScreenPoint;
+  corners: {
+    nw: ScreenPoint;
+    ne: ScreenPoint;
+    se: ScreenPoint;
+    sw: ScreenPoint;
+  };
+  edges: {
+    n: ScreenPoint;
+    e: ScreenPoint;
+    s: ScreenPoint;
+    w: ScreenPoint;
+  };
+  widthPx: number;
+  heightPx: number;
+  rotationDeg: number;
+  zDepth: number;
+  contentWidth: number;
+  contentHeight: number;
+  offsetX: number;
+  offsetY: number;
 }
 
 interface VideoCacheEntry {
@@ -104,7 +597,10 @@ export class DesignocreateRenderer {
   private readonly onAssetReady?: () => void;
 
   private bgSignature = '';
+  private bgImageCache = new Map<string, HTMLImageElement>();
+  private bgImageLoadingSrc = '';
   private showGrid = false;
+  private showWebglSelectionOutline = false;
   private selectedLayerId: string | null = null;
   private frameId = 0;
   private renderBusy = false;
@@ -257,10 +753,20 @@ export class DesignocreateRenderer {
     this.requestRender();
   }
 
+  public setShowWebglSelectionOutline(show: boolean): void {
+    this.showWebglSelectionOutline = show;
+    for (const node of this.nodes.values()) {
+      node.outline.visible =
+        !this.exportMode && this.showWebglSelectionOutline && node.id === this.selectedLayerId && node.mesh.visible;
+    }
+    this.requestRender();
+  }
+
   public setSelectedLayerId(layerId: string | null): void {
     this.selectedLayerId = layerId;
     for (const node of this.nodes.values()) {
-      node.outline.visible = !this.exportMode && node.id === layerId;
+      node.outline.visible =
+        !this.exportMode && this.showWebglSelectionOutline && node.id === layerId && node.mesh.visible;
     }
     this.requestRender();
   }
@@ -312,15 +818,75 @@ export class DesignocreateRenderer {
     const maxTex = this.getMaxRenderSize();
     const bgW = override ? Math.min(maxTex, Math.max(2, Math.round(override.width))) : baseDims.width;
     const bgH = override ? Math.min(maxTex, Math.max(2, Math.round(override.height))) : baseDims.height;
-    const bgSig = `${project.background.type}|${project.background.colorA}|${project.background.colorB}|${project.background.angle}|${effectiveRatio}|${bgW}x${bgH}`;
+    const bg = project.background;
+    const bgImgEl =
+      bg.type === 'image' && bg.imageSrc ? this.bgImageCache.get(bg.imageSrc) ?? null : null;
+    const bgSig = [
+      bg.type,
+      bg.colorA,
+      bg.colorB,
+      bg.colorC ?? '',
+      bg.angle,
+      bg.imageSrc ?? '',
+      bg.imageFit ?? 'cover',
+      bg.imageOpacity ?? 100,
+      bg.imageBlur ?? 0,
+      bg.overlayColor ?? '',
+      bg.overlayOpacity ?? 0,
+      bg.vignette ?? 0,
+      bgImgEl ? 'imgOK' : 'noImg',
+      effectiveRatio,
+      `${bgW}x${bgH}`,
+    ].join('|');
+
+    if (bg.type === 'image' && bg.imageSrc && !bgImgEl && this.bgImageLoadingSrc !== bg.imageSrc) {
+      const targetSrc = bg.imageSrc;
+      this.bgImageLoadingSrc = targetSrc;
+      loadImageElement(targetSrc)
+        .then((img) => {
+          if (this.disposed) return;
+          this.bgImageCache.set(targetSrc, img);
+          this.bgSignature = '';
+          this.onAssetReady?.();
+          this.requestRender();
+        })
+        .catch(() => {
+          // Fallback color stays visible
+        });
+    }
+
     if (bgSig !== this.bgSignature) {
       this.bgSignature = bgSig;
       const prev = this.bgMesh.material.map;
-      const next = buildBackgroundTexture(project.background, bgW, bgH, this.maxAnisotropy);
+      const next = buildBackgroundTexture(bg, bgW, bgH, this.maxAnisotropy, bgImgEl);
       this.bgMesh.material.map = next;
       this.bgMesh.material.needsUpdate = true;
       prev?.dispose();
     }
+
+    // Evaluate lighting rig at current time
+    const lighting = evaluateLighting(project.lighting, time);
+    const lightActive = isCustomLightingActive(lighting);
+    const exposure = lighting.enabled ? lighting.exposure : 1.04;
+    this.renderer.toneMappingExposure = exposure;
+
+    if (lightActive) {
+      const amb = new THREE.Color(lighting.ambientColor || '#D9ECFF');
+      const bgScale = Math.min(1.45, Math.max(0.25, lighting.ambientIntensity * 0.7 + lighting.keyIntensity * 0.3));
+      this.bgMesh.material.color.copy(amb).multiplyScalar(bgScale);
+    } else {
+      this.bgMesh.material.color.setRGB(1, 1, 1);
+    }
+
+    const keyRadX = THREE.MathUtils.degToRad(lighting.keyAngleX ?? 25);
+    const keyRadY = THREE.MathUtils.degToRad(lighting.keyAngleY ?? 35);
+    const keyDirVec = new THREE.Vector3(
+      Math.sin(keyRadX),
+      Math.sin(keyRadY),
+      Math.max(0.25, Math.cos(keyRadX) * Math.cos(keyRadY)),
+    ).normalize();
+    const rimRad = THREE.MathUtils.degToRad(lighting.rimAngle ?? -135);
+    const rimDirVec = new THREE.Vector3(Math.cos(rimRad), Math.sin(rimRad), 0.25).normalize();
 
     // Evaluate camera state at current time and adapt vertical FOV smoothly for narrow ratios
     // so switching between 16:9, 1:1, and 9:16 never stretches or clips the hero composition.
@@ -335,7 +901,9 @@ export class DesignocreateRenderer {
         : cam.fov;
     this.camera.fov = Math.min(92, effectiveFov);
     this.camera.position.set(cam.x, cam.y, cam.z);
-    this.camera.lookAt(cam.targetX, cam.targetY, 0);
+    const rollRad = THREE.MathUtils.degToRad(cam.roll ?? 0);
+    this.camera.up.set(-Math.sin(rollRad), Math.cos(rollRad), 0);
+    this.camera.lookAt(cam.targetX, cam.targetY, cam.targetZ ?? 0);
     this.camera.updateProjectionMatrix();
 
     // Remove deleted layers and audio-only layers (audio has no stage mesh)
@@ -350,8 +918,10 @@ export class DesignocreateRenderer {
     // Sync/update active visual layers
     project.layers.forEach((layer, index) => {
       if (layer.type === 'audio') return;
-      const node = this.ensureNode(layer);
+      const node = this.ensureNode(layer, time);
       const evaluated = evaluateLayer(layer, time);
+      const effects = evaluateLayerEffects(layer, time);
+      const trans = evaluateLayerTransition(layer, time);
       const t = evaluated.transform;
 
       let videoActive = true;
@@ -359,13 +929,13 @@ export class DesignocreateRenderer {
         videoActive = this.syncVideoNode(node, layer, time);
       }
 
-      node.mesh.visible = evaluated.visibleAtTime && videoActive && t.opacity > 0.1;
+      node.mesh.visible = evaluated.visibleAtTime && videoActive && t.opacity * trans.opacityMultiplier > 0.1;
       const rad = THREE.MathUtils.degToRad(t.rotation);
-      const s = t.scale / 100;
+      const s = (t.scale / 100) * trans.scaleMultiplier;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
-      const ox = node.offsetX * s;
-      const oy = node.offsetY * s;
+      const ox = (node.offsetX + trans.offsetX) * s;
+      const oy = (node.offsetY + trans.offsetY) * s;
       node.mesh.position.set(
         t.x + ox * cos - oy * sin,
         t.y + ox * sin + oy * cos,
@@ -373,15 +943,93 @@ export class DesignocreateRenderer {
       );
       node.mesh.rotation.z = rad;
       node.mesh.scale.set(s, s, 1);
-      node.mesh.material.opacity = t.opacity / 100;
+
+      const u = node.mesh.material.uniforms as LayerShaderUniforms;
+      u.uOpacity.value = (t.opacity / 100) * trans.opacityMultiplier;
+      u.uTransitionActive.value = trans.active ? 1 : 0;
+      u.uTransitionCode.value = trans.shaderCode;
+      u.uTransitionProgress.value = trans.progress;
+
+      const mask = layer.mask;
+      const maskTypeMap: Record<string, number> = { rect: 0, ellipse: 1, rounded: 2, star: 3 };
+      u.uMaskEnabled.value = mask?.enabled ? 1 : 0;
+      u.uMaskType.value = mask ? (maskTypeMap[mask.type] ?? 0) : 0;
+      u.uMaskPos.value.set(mask?.x ?? 0, mask?.y ?? 0);
+      u.uMaskSize.value.set(mask?.width ?? 1, mask?.height ?? 1);
+      u.uMaskRot.value = THREE.MathUtils.degToRad(mask?.rotation ?? 0);
+      u.uMaskFeather.value = mask?.feather ?? 0;
+      u.uMaskExpansion.value = mask?.expansion ?? 0;
+      u.uMaskInvert.value = mask?.invert ? 1 : 0;
+      u.uMaskOpacity.value = mask?.opacity ?? 100;
+      u.uBlur.value = effects.blur;
+      u.uBrightness.value = effects.brightness / 100;
+      u.uContrast.value = effects.contrast / 100;
+      u.uExposure.value = (effects.exposure ?? 0) / 100;
+      u.uSaturate.value = effects.saturate / 100;
+      u.uVibrance.value = (effects.vibrance ?? 0) / 100;
+      u.uTemperature.value = (effects.temperature ?? 0) / 100;
+      u.uTint.value = (effects.tint ?? 0) / 100;
+      u.uHueRotate.value = THREE.MathUtils.degToRad(effects.hueRotate);
+      const sOff = wheelToRgbOffset(effects.shadowsWheel);
+      const mOff = wheelToRgbOffset(effects.midtonesWheel);
+      const hOff = wheelToRgbOffset(effects.highlightsWheel);
+      u.uShadowsRgb.value.set(sOff[0], sOff[1], sOff[2]);
+      u.uShadowsLum.value = effects.shadowsWheel?.lum ?? 0;
+      u.uMidtonesRgb.value.set(mOff[0], mOff[1], mOff[2]);
+      u.uMidtonesLum.value = effects.midtonesWheel?.lum ?? 0;
+      u.uHighlightsRgb.value.set(hOff[0], hOff[1], hOff[2]);
+      u.uHighlightsLum.value = effects.highlightsWheel?.lum ?? 0;
+      u.uGrayscale.value = effects.grayscale / 100;
+      u.uSepia.value = effects.sepia / 100;
+      u.uInvert.value = effects.invert / 100;
+      u.uGlow.value = effects.glow / 100;
+      u.uGlowColor.value.set(effects.glowColor || '#23E2B8');
+      u.uVignette.value = effects.vignette / 100;
+
+      u.uLightActive.value = lightActive ? 1 : 0;
+      u.uAmbientColor.value.set(lighting.ambientColor || '#D9ECFF');
+      u.uAmbientIntensity.value = lighting.ambientIntensity;
+      u.uKeyColor.value.set(lighting.keyColor || '#FFF1DC');
+      u.uKeyIntensity.value = lighting.keyIntensity;
+      u.uKeyDir.value.copy(keyDirVec);
+      u.uRimColor.value.set(lighting.rimColor || '#23E2B8');
+      u.uRimIntensity.value = lighting.rimIntensity;
+      u.uRimDir.value.copy(rimDirVec);
+      u.uSpotEnabled.value = lighting.spotlightEnabled ? 1 : 0;
+      u.uSpotColor.value.set(lighting.spotlightColor || '#FFFFFF');
+      u.uSpotIntensity.value = lighting.spotlightIntensity;
+      u.uSpotPos.value.set(lighting.spotlightX, lighting.spotlightY);
+      u.uSpotRadius.value = lighting.spotlightRadius;
+
+      applyBlendMode(node.mesh.material, layer.blendMode);
+
       node.mesh.renderOrder = index * 2;
       node.outline.renderOrder = index * 2 + 1;
-      node.outline.visible = !this.exportMode && layer.id === this.selectedLayerId && node.mesh.visible;
+      node.outline.visible =
+        !this.exportMode &&
+        this.showWebglSelectionOutline &&
+        layer.id === this.selectedLayerId &&
+        node.mesh.visible;
     });
   }
 
   public async preloadAssets(project: Project): Promise<void> {
     const loads: Promise<void>[] = [];
+    if (project.background.type === 'image' && project.background.imageSrc) {
+      const bgSrc = project.background.imageSrc;
+      loads.push(
+        loadImageElement(bgSrc)
+          .then((img) => {
+            if (!this.disposed) {
+              this.bgImageCache.set(bgSrc, img);
+              this.bgSignature = '';
+            }
+          })
+          .catch(() => {
+            // Keep fallback color if background image fails to decode
+          }),
+      );
+    }
     for (const layer of project.layers) {
       if (layer.type === 'image' && layer.content.src) {
         loads.push(
@@ -576,13 +1224,67 @@ export class DesignocreateRenderer {
     };
   }
 
-  private ensureNode(layer: Layer): LayerNode {
-    const sig = this.getSignature(layer);
+  public getLayerScreenGeometry(
+    layerId: string,
+    viewportWidth: number,
+    viewportHeight: number,
+  ): LayerScreenGeometry | null {
+    const node = this.nodes.get(layerId);
+    if (!node || !node.mesh.visible || viewportWidth <= 0 || viewportHeight <= 0) {
+      return null;
+    }
+
+    this.camera.updateMatrixWorld();
+    node.mesh.updateMatrixWorld(true);
+
+    const hw = Math.max(0.05, node.contentWidth / 2);
+    const hh = Math.max(0.05, node.contentHeight / 2);
+
+    const projectLocal = (lx: number, ly: number): ScreenPoint => {
+      _hit.set(lx, ly, 0).applyMatrix4(node.mesh.matrixWorld).project(this.camera);
+      return {
+        x: ((_hit.x + 1) / 2) * viewportWidth,
+        y: ((-_hit.y + 1) / 2) * viewportHeight,
+      };
+    };
+
+    const nw = projectLocal(-hw, hh);
+    const ne = projectLocal(hw, hh);
+    const se = projectLocal(hw, -hh);
+    const sw = projectLocal(-hw, -hh);
+    const n = projectLocal(0, hh);
+    const e = projectLocal(hw, 0);
+    const s = projectLocal(0, -hh);
+    const w = projectLocal(-hw, 0);
+    const center = projectLocal(0, 0);
+
+    const widthPx = Math.hypot(ne.x - nw.x, ne.y - nw.y);
+    const heightPx = Math.hypot(sw.x - nw.x, sw.y - nw.y);
+    const rotationDeg = Math.atan2(ne.y - nw.y, ne.x - nw.x) * (180 / Math.PI);
+
+    return {
+      visible: true,
+      center,
+      corners: { nw, ne, se, sw },
+      edges: { n, e, s, w },
+      widthPx,
+      heightPx,
+      rotationDeg,
+      zDepth: node.mesh.position.z,
+      contentWidth: node.contentWidth,
+      contentHeight: node.contentHeight,
+      offsetX: node.offsetX,
+      offsetY: node.offsetY,
+    };
+  }
+
+  private ensureNode(layer: Layer, time = 0): LayerNode {
+    const sig = this.getSignature(layer, time);
     const existing = this.nodes.get(layer.id);
 
     if (existing) {
       if (existing.signature !== sig) {
-        const built = this.buildTextureForLayer(layer);
+        const built = this.buildTextureForLayer(layer, time);
         this.applyTextureToNode(existing, built);
         if (layer.type === 'image') {
           this.scheduleImageDecode(layer);
@@ -591,15 +1293,9 @@ export class DesignocreateRenderer {
       return existing;
     }
 
-    const built = this.buildTextureForLayer(layer);
+    const built = this.buildTextureForLayer(layer, time);
     const geo = new THREE.PlaneGeometry(built.worldWidth, built.worldHeight);
-    const mat = new THREE.MeshBasicMaterial({
-      map: built.texture,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
+    const mat = buildLayerShaderMaterial(built.texture);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.userData.layerId = layer.id;
 
@@ -629,6 +1325,8 @@ export class DesignocreateRenderer {
       signature: built.signature,
       worldWidth: built.worldWidth,
       worldHeight: built.worldHeight,
+      contentWidth: built.contentWidth,
+      contentHeight: built.contentHeight,
       offsetX: built.offsetX ?? 0,
       offsetY: built.offsetY ?? 0,
       baseTexture: built.texture,
@@ -647,21 +1345,25 @@ export class DesignocreateRenderer {
     return node;
   }
 
-  private getSignature(layer: Layer): string {
-    if (layer.type === 'text') return getTextSignature(layer);
+  private getSignature(layer: Layer, time = 0): string {
+    if (layer.type === 'text') return getTextSignature(layer, time);
     if (layer.type === 'shape') return getShapeSignature(layer);
+    if (layer.type === 'stickman') return getStickmanSignature(layer, time);
     if (layer.type === 'video') return getVideoSignature(layer);
     if (layer.type === 'composition') return getCompositionSignature(layer);
     if (layer.type === 'image') return getImageSignature(layer);
     return layer.id;
   }
 
-  private buildTextureForLayer(layer: Layer) {
+  private buildTextureForLayer(layer: Layer, time = 0) {
     if (layer.type === 'text') {
-      return buildTextLayerTexture(layer as TextLayer, this.maxAnisotropy);
+      return buildTextLayerTexture(layer as TextLayer, this.maxAnisotropy, time);
     }
     if (layer.type === 'shape') {
       return buildShapeLayerTexture(layer as ShapeLayer, this.maxAnisotropy);
+    }
+    if (layer.type === 'stickman') {
+      return buildStickmanLayerTexture(layer as StickmanLayer, this.maxAnisotropy, time);
     }
     if (layer.type === 'composition') {
       return buildCompositionLayerTexture(layer as CompositionLayer, this.maxAnisotropy);
@@ -825,12 +1527,17 @@ export class DesignocreateRenderer {
     node.mesh.geometry = newGeo;
     node.outline.geometry = new THREE.EdgesGeometry(edgeSource);
     edgeSource.dispose();
-    node.mesh.material.map = built.texture;
+    const u = node.mesh.material.uniforms as LayerShaderUniforms;
+    u.uMap.value = built.texture;
+    const img = built.texture.image as HTMLCanvasElement | undefined;
+    u.uTexSize.value.set(img?.width || 512, img?.height || 512);
     node.mesh.material.needsUpdate = true;
 
     node.baseTexture = built.texture;
     node.worldWidth = built.worldWidth;
     node.worldHeight = built.worldHeight;
+    node.contentWidth = built.contentWidth;
+    node.contentHeight = built.contentHeight;
     node.offsetX = built.offsetX ?? 0;
     node.offsetY = built.offsetY ?? 0;
     node.signature = built.signature;

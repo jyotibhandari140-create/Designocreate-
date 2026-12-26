@@ -8,11 +8,14 @@ import {
   Eye,
   EyeOff,
   Film,
+  Grid,
   Image as ImageIcon,
   Layers,
   Lock,
+  Maximize2,
   Music,
   PenTool,
+  PersonStanding,
   Plus,
   Search,
   Square,
@@ -23,6 +26,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  OBJECT_CATEGORIES,
+  filterObjectsCatalog,
+  objectSvgToDataUrl,
+  type DesignObjectItem,
+  type ObjectCategory,
+  type ObjectSource,
+} from '../engine/objectsCatalog';
 import { SAMPLE_ASSETS } from '../engine/samples';
 import type { Layer, ProjectAsset, ProjectBackground, ShapeKind } from '../engine/types';
 import { moduleRegistry } from '../modules/registry';
@@ -42,6 +53,7 @@ interface MediaLibraryPanelProps {
   onUngroupSelected?: () => void;
   onAddText: () => void;
   onAddShape: (shape: ShapeKind) => void;
+  onAddDesignObject?: (item: DesignObjectItem) => void;
   onOpenPenTool?: () => void;
   getShortcutLabel?: (shortcutId: string) => string;
   onAddSampleImage: (asset: ProjectAsset) => void;
@@ -53,7 +65,8 @@ interface MediaLibraryPanelProps {
   onMoveLayerOrder: (layerId: string, direction: 'up' | 'down') => void;
   onDuplicateLayer: (layerId: string) => void;
   onDeleteLayer: (layerId: string) => void;
-  onChangeBackground: (bg: ProjectBackground) => void;
+  onChangeBackground?: (bg: ProjectBackground) => void;
+  onUploadBackgroundImage?: (file: File) => void;
 }
 
 function shapeIcon(shape: ShapeKind) {
@@ -73,7 +86,6 @@ function shapeIcon(shape: ShapeKind) {
 export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   layers,
   assets,
-  background,
   selectedLayerId,
   selectedLayerIds,
   defaultTab = 'media',
@@ -85,6 +97,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   onUngroupSelected,
   onAddText,
   onAddShape,
+  onAddDesignObject,
   onOpenPenTool,
   getShortcutLabel,
   onAddSampleImage,
@@ -96,12 +109,15 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   onMoveLayerOrder,
   onDuplicateLayer,
   onDeleteLayer,
-  onChangeBackground,
 }) => {
   const [internalTab, setInternalTab] = useState<'media' | 'layers'>(defaultTab);
   const [search, setSearch] = useState('');
+  const [objectCategory, setObjectCategory] = useState<ObjectCategory>('all');
+  const [objectSource, setObjectSource] = useState<ObjectSource>('default');
+  const [pictureSize, setPictureSize] = useState<'small' | 'big'>('small');
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const customObjectInputRef = useRef<HTMLInputElement>(null);
 
   const tab = activeTab ?? internalTab;
   const setTab = (next: 'media' | 'layers') => {
@@ -119,6 +135,11 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
           m.description.toLowerCase().includes(q),
       )
     : allShapes;
+
+  const filteredObjects = filterObjectsCatalog(search, objectCategory, objectSource);
+  const inShotLayers = layers.filter(
+    (l) => l.type === 'image' || l.type === 'shape' || l.type === 'composition',
+  );
 
   // Show front-most layers at top of the list (reverse of draw order)
   const displayLayers = [...layers].reverse();
@@ -152,6 +173,31 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
     const file = e.target.files?.[0];
     if (file) {
       dispatchUploadedFile(file);
+      e.target.value = '';
+    }
+  };
+
+  const handleCustomObjectUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onAddDesignObject) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result as string;
+        const customItem: DesignObjectItem = {
+          id: `custom-${Date.now()}`,
+          name: file.name.replace(/\.[^/.]+$/, ''),
+          category: 'elements',
+          tags: ['custom', 'user', 'uploaded'],
+          description: 'Custom user-imported design object',
+          source: 'my-objects',
+          svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512"><image href="${result}" width="120" height="120" preserveAspectRatio="xMidYMid meet"/></svg>`,
+          worldWidth: 3.0,
+          worldHeight: 3.0,
+          accent: '#23E2B8',
+        };
+        onAddDesignObject(customItem);
+      };
+      reader.readAsDataURL(file);
       e.target.value = '';
     }
   };
@@ -231,22 +277,84 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
         </div>
 
         {tab === 'media' && (
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              aria-label="Search assets, shapes, and tools"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search text, shapes, artwork..."
-              className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] placeholder:text-[#64748B] focus:outline-none focus:border-[#23E2B8]"
-            />
+          <div className="space-y-1.5">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                aria-label="Search objects"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search Objects (3D, desk, devices...)"
+                className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] placeholder:text-[#64748B] focus:outline-none focus:border-[#23E2B8]"
+              />
+            </div>
+
+            {/* Objects Source Tubs & Controls */}
+            <div className="flex items-center justify-between text-[11px]">
+              <div className="flex items-center gap-1">
+                {(['default', 'my-objects', 'higgsfield', 'in-shot'] as ObjectSource[]).map((src) => {
+                  const active = objectSource === src;
+                  const label =
+                    src === 'default'
+                      ? 'Default'
+                      : src === 'my-objects'
+                      ? 'My Objects'
+                      : src === 'higgsfield'
+                      ? 'Higgsfield'
+                      : 'In This Shot';
+                  return (
+                    <button
+                      key={src}
+                      type="button"
+                      onClick={() => setObjectSource(src)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/60'
+                          : 'text-[#93A3BD] hover:text-[#EEF2F7] bg-[#121A2B]'
+                      }`}
+                    >
+                      {label}
+                      {src === 'in-shot' && ` (${inShotLayers.length})`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPictureSize(pictureSize === 'small' ? 'big' : 'small')}
+                  title="Toggle Small / Big picture size"
+                  className="h-6 px-1.5 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] text-[#93A3BD] hover:text-[#EEF2F7] inline-flex items-center gap-1"
+                >
+                  {pictureSize === 'small' ? <Grid className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                  <span>{pictureSize === 'small' ? 'Small' : 'Big'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => customObjectInputRef.current?.click()}
+                  title="Add Your Own custom object or graphic"
+                  className="h-6 px-2 rounded bg-[#182338] hover:bg-[#1F2D47] border border-[#23314C] text-[10px] font-medium text-[#23E2B8] inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add Your Own</span>
+                </button>
+                <input
+                  ref={customObjectInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={handleCustomObjectUpload}
+                  className="hidden"
+                />
+              </div>
+            </div>
           </div>
         )}
       </div>
 
       {isDragOver && tab === 'media' && (
-        <div className="pointer-events-none absolute inset-x-3 top-24 z-20 rounded-xl border border-dashed border-[#23E2B8] bg-[#091529]/95 px-3 py-4 text-center text-xs font-medium text-[#23E2B8]">
+        <div className="pointer-events-none absolute inset-x-3 top-28 z-20 rounded-xl border border-dashed border-[#23E2B8] bg-[#091529]/95 px-3 py-4 text-center text-xs font-medium text-[#23E2B8]">
           Drop image or video to import &amp; add layer
         </div>
       )}
@@ -254,88 +362,208 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
       {tab === 'media' ? (
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
           {/* Quick Layer Creation */}
-          {showCreateSection && (
-          <section className="space-y-2">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Create Layer</h2>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={onAddText}
-                aria-label="Add Text"
-                title={getShortcutLabel ? `Add Text (${getShortcutLabel('tool.text')})` : 'Add Text'}
-                className="h-10 px-2.5 rounded-lg bg-[#182338] hover:bg-[#1F2D47] border border-[#23314C] text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-              >
-                <Type className="w-4 h-4 text-[#23E2B8] shrink-0" />
-                <span>Text</span>
-                {getShortcutLabel?.('tool.text') && (
-                  <kbd className="hidden sm:inline px-1 py-0.5 rounded bg-[#090D16] border border-[#2B3D5E] font-mono text-[9px] text-[#93A3BD] leading-none">
-                    {getShortcutLabel('tool.text')}
-                  </kbd>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                aria-label="Import image or video"
-                className="h-10 px-3 rounded-lg bg-[#182338] hover:bg-[#1F2D47] border border-[#23314C] text-xs font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
-              >
-                <Upload className="w-4 h-4 text-[#F59E22] shrink-0" />
-                <span>Import</span>
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/svg+xml,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a"
-                onChange={handleFileChange}
-                className="hidden"
-              />
+          {showCreateSection && objectSource !== 'in-shot' && (
+            <section className="space-y-2">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">Create Layer</h2>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onAddText}
+                  aria-label="Add Text"
+                  title={getShortcutLabel ? `Add Text (${getShortcutLabel('tool.text')})` : 'Add Text'}
+                  className="h-10 px-2.5 rounded-lg bg-[#182338] hover:bg-[#1F2D47] border border-[#23314C] text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                >
+                  <Type className="w-4 h-4 text-[#23E2B8] shrink-0" />
+                  <span>Text</span>
+                  {getShortcutLabel?.('tool.text') && (
+                    <kbd className="hidden sm:inline px-1 py-0.5 rounded bg-[#090D16] border border-[#2B3D5E] font-mono text-[9px] text-[#93A3BD] leading-none">
+                      {getShortcutLabel('tool.text')}
+                    </kbd>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Import image or video"
+                  className="h-10 px-3 rounded-lg bg-[#182338] hover:bg-[#1F2D47] border border-[#23314C] text-xs font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <Upload className="w-4 h-4 text-[#F59E22] shrink-0" />
+                  <span>Import</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml,video/mp4,video/webm,video/quicktime,audio/mpeg,audio/wav,audio/ogg,audio/mp4,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+              </div>
+              {onOpenPenTool && (
+                <button
+                  type="button"
+                  onClick={onOpenPenTool}
+                  title={getShortcutLabel ? `Pen Tool (${getShortcutLabel('tool.pen')})` : 'Pen Tool'}
+                  className="w-full h-9 px-3 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/70 text-xs font-medium text-[#EEF2F7] inline-flex items-center justify-between gap-2 whitespace-nowrap transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <PenTool className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
+                    <span>Pen Tool · Draw Path</span>
+                  </span>
+                  {getShortcutLabel?.('tool.pen') && (
+                    <kbd className="px-1.5 py-0.5 rounded bg-[#090D16] border border-[#2B3D5E] font-mono text-[9px] text-[#93A3BD]">
+                      {getShortcutLabel('tool.pen')}
+                    </kbd>
+                  )}
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* Professional Searchable Object Library */}
+          <section data-testid="add-media-objects-section" className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">
+                {objectSource === 'in-shot' ? 'Objects In This Shot' : 'Professional Objects Library'}
+              </h2>
+              <span className="text-[10px] font-mono text-[#64748B]">
+                {objectSource === 'in-shot' ? inShotLayers.length : filteredObjects.length}
+              </span>
             </div>
-            {onOpenPenTool && (
-              <button
-                type="button"
-                onClick={onOpenPenTool}
-                title={getShortcutLabel ? `Pen Tool (${getShortcutLabel('tool.pen')})` : 'Pen Tool'}
-                className="w-full h-9 px-3 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/70 text-xs font-medium text-[#EEF2F7] inline-flex items-center justify-between gap-2 whitespace-nowrap transition-colors"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <PenTool className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
-                  <span>Pen Tool · Draw Path</span>
-                </span>
-                {getShortcutLabel?.('tool.pen') && (
-                  <kbd className="px-1.5 py-0.5 rounded bg-[#090D16] border border-[#2B3D5E] font-mono text-[9px] text-[#93A3BD]">
-                    {getShortcutLabel('tool.pen')}
-                  </kbd>
-                )}
-              </button>
+
+            {objectSource !== 'in-shot' && (
+              <div className="flex flex-wrap items-center gap-1 pb-0.5">
+                {OBJECT_CATEGORIES.map((cat) => {
+                  const active = objectCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      data-testid={`object-cat-${cat.id}`}
+                      aria-pressed={active}
+                      onClick={() => setObjectCategory(cat.id)}
+                      className={`shrink-0 h-6 px-2 rounded-md text-[10px] font-medium border transition-colors ${
+                        active
+                          ? 'bg-[#182338] border-[#23E2B8]/70 text-[#23E2B8]'
+                          : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {objectSource === 'in-shot' ? (
+              inShotLayers.length > 0 ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {inShotLayers.map((layer) => (
+                    <div
+                      key={layer.id}
+                      className="p-2 rounded-lg bg-[#121A2B] border border-[#23314C] flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="truncate text-[#CBD5E1] font-medium">{layer.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectLayer(layer.id)}
+                        className="px-2 py-1 rounded bg-[#182338] hover:bg-[#23E2B8] hover:text-[#090D16] text-[#23E2B8] text-[10px] font-semibold transition-colors"
+                      >
+                        Select
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="py-4 text-center text-xs text-[#64748B]">No objects currently in this shot.</p>
+              )
+            ) : filteredObjects.length > 0 ? (
+              <div className={pictureSize === 'small' ? 'grid grid-cols-3 gap-1.5' : 'grid grid-cols-2 gap-2'}>
+                {filteredObjects.map((item) => (
+                  <div
+                    key={item.id}
+                    data-testid={`object-item-${item.id}`}
+                    className={`group relative rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/70 flex flex-col items-center justify-between p-1.5 transition-all ${
+                      pictureSize === 'small' ? 'h-20' : 'h-28'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onAddDesignObject) {
+                          onAddDesignObject(item);
+                        } else if (item.shapeKind) {
+                          onAddShape(item.shapeKind);
+                        }
+                      }}
+                      className="w-full flex-1 flex flex-col items-center justify-center gap-1"
+                      title={item.description}
+                    >
+                      <img
+                        src={objectSvgToDataUrl(item.svg)}
+                        alt={item.name}
+                        className={`${
+                          pictureSize === 'small' ? 'w-8 h-8' : 'w-14 h-14'
+                        } object-contain group-hover:scale-105 transition-transform duration-150 pointer-events-none`}
+                        loading="lazy"
+                      />
+                      <span className="text-[10px] text-[#CBD5E1] truncate max-w-full leading-none font-medium">
+                        {item.name}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onAddDesignObject) {
+                          onAddDesignObject(item);
+                        } else if (item.shapeKind) {
+                          onAddShape(item.shapeKind);
+                        }
+                      }}
+                      title={`Add ${item.name} to Shot`}
+                      className="absolute right-1 top-1 w-5 h-5 rounded bg-[#182338] group-hover:bg-[#23E2B8] text-[#23E2B8] group-hover:text-[#090D16] border border-[#23314C] flex items-center justify-center text-xs font-bold transition-colors shadow"
+                    >
+                      +
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="py-4 text-[11px] text-[#64748B] text-center">
+                No objects match in {OBJECT_CATEGORIES.find((c) => c.id === objectCategory)?.label}.
+              </p>
+            )}
+
+            {/* Extra native module shapes not already listed */}
+            {objectSource !== 'in-shot' &&
+              (objectCategory === 'all' || objectCategory === 'shapes') &&
+              shapes.filter(
+                (m) => !['rect', 'roundedRect', 'ellipse', 'diamond', 'star', 'ring'].includes(m.shape),
+              ).length > 0 && (
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                {shapes
+                  .filter(
+                    (m) => !['rect', 'roundedRect', 'ellipse', 'diamond', 'star', 'ring'].includes(m.shape),
+                  )
+                  .map((mod) => (
+                    <button
+                      key={mod.id}
+                      type="button"
+                      onClick={() => onAddShape(mod.shape)}
+                      title={mod.description}
+                      className="h-16 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/60 flex flex-col items-center justify-center gap-1 text-[10px] text-[#CBD5E1] transition-colors p-1"
+                    >
+                      <span style={{ color: mod.defaultFill }}>{shapeIcon(mod.shape)}</span>
+                      <span className="truncate max-w-full px-1">
+                        {mod.name.split(' ')[0]}
+                      </span>
+                    </button>
+                  ))}
+              </div>
             )}
           </section>
-          )}
-
-          {/* Vector Shapes (Auto-registered modules) */}
-          {shapes.length > 0 && (
-          <section className="space-y-2">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Vector Shapes</h2>
-            <div className="grid grid-cols-3 gap-1.5">
-              {shapes.map((mod) => (
-                <button
-                  key={mod.id}
-                  type="button"
-                  onClick={() => onAddShape(mod.shape)}
-                  title={mod.description}
-                  className="h-14 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/60 flex flex-col items-center justify-center gap-1 text-[11px] text-[#CBD5E1] transition-colors"
-                >
-                  <span style={{ color: mod.defaultFill }}>{shapeIcon(mod.shape)}</span>
-                  <span className="truncate max-w-full px-1">
-                    {mod.name.split(' ')[0]}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-          )}
 
           {/* Uploaded local images */}
-          {uploadedAssets.length > 0 && (
+          {uploadedAssets.length > 0 && objectSource !== 'in-shot' && (
             <section className="space-y-2">
               <h2 className="text-xs font-semibold text-[#93A3BD]">Your Imports</h2>
               <div className="grid grid-cols-2 gap-2">
@@ -382,8 +610,8 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
             </section>
           )}
 
-          {/* Built-in Offline Sample Artwork */}
-          {filteredSamples.length > 0 && (
+          {/* Built-In Offline Sample Artwork */}
+          {filteredSamples.length > 0 && objectSource !== 'in-shot' && (
           <section className="space-y-2">
             <h2 className="text-xs font-semibold text-[#93A3BD]">Built-In Artwork</h2>
             <div className="grid grid-cols-2 gap-2">
@@ -409,63 +637,6 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
             </div>
           </section>
           )}
-
-          {q && !showCreateSection && shapes.length === 0 && uploadedAssets.length === 0 && filteredSamples.length === 0 && (
-            <div className="py-8 text-center text-xs text-[#93A3BD]">
-              No items match &ldquo;{search}&rdquo;.
-            </div>
-          )}
-
-          {/* Stage Backdrop */}
-          <section className="space-y-2.5 pt-2 border-t border-[#23314C]">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Stage Backdrop</h2>
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#090D16] rounded-lg border border-[#23314C]">
-              <button
-                type="button"
-                onClick={() => onChangeBackground({ ...background, type: 'gradient' })}
-                className={`h-7 rounded text-[11px] font-medium transition-colors ${
-                  background.type === 'gradient'
-                    ? 'bg-[#182338] text-[#EEF2F7]'
-                    : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-                }`}
-              >
-                Gradient
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeBackground({ ...background, type: 'solid' })}
-                className={`h-7 rounded text-[11px] font-medium transition-colors ${
-                  background.type === 'solid'
-                    ? 'bg-[#182338] text-[#EEF2F7]'
-                    : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-                }`}
-              >
-                Solid
-              </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="flex-1 flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[#121A2B] border border-[#23314C] text-[11px] text-[#CBD5E1]">
-                <input
-                  type="color"
-                  value={background.colorA}
-                  onChange={(e) => onChangeBackground({ ...background, colorA: e.target.value })}
-                  className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
-                />
-                <span>{background.type === 'gradient' ? 'Start' : 'Color'}</span>
-              </label>
-              {background.type === 'gradient' && (
-                <label className="flex-1 flex items-center gap-2 px-2 py-1.5 rounded-lg bg-[#121A2B] border border-[#23314C] text-[11px] text-[#CBD5E1]">
-                  <input
-                    type="color"
-                    value={background.colorB}
-                    onChange={(e) => onChangeBackground({ ...background, colorB: e.target.value })}
-                    className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
-                  />
-                  <span>End</span>
-                </label>
-              )}
-            </div>
-          </section>
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
@@ -498,7 +669,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
             )}
           {displayLayers.length === 0 ? (
             <div className="p-6 text-center text-xs text-[#93A3BD]">
-              No layers yet. Open Add Media to insert text, shapes, or images.
+              No layers yet. Open Add Media to insert text, shapes, or objects.
             </div>
           ) : (
             displayLayers.map((layer, dispIndex) => {
@@ -531,6 +702,8 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                         <Music className="w-3.5 h-3.5 text-[#34D399]" />
                       ) : layer.type === 'composition' ? (
                         <Layers className="w-3.5 h-3.5 text-[#38BDF8]" />
+                      ) : layer.type === 'stickman' ? (
+                        <PersonStanding className="w-3.5 h-3.5 text-[#23E2B8]" />
                       ) : (
                         <ImageIcon className="w-3.5 h-3.5 text-[#7DD3FC]" />
                       )}

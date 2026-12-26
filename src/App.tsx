@@ -1,9 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Layers, Plus, Sliders, WifiOff, X } from 'lucide-react';
 import {
+  Compass,
+  Layers,
+  LayoutTemplate,
+  Mic,
+  Palette,
+  PersonStanding,
+  Plus,
+  Sliders,
+  Subtitles,
+  Wand2,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {
+  ANIMATION_ACTIONS,
+  CAMERA_MOTION_PRESETS,
+  applyAnimationActionToLayer,
+  reverseLayerKeyframes,
+} from './engine/actions';
+import {
+  DEFAULT_LAYER_EFFECTS,
+  DEFAULT_LIGHTING_CONFIG,
   createId,
   evaluateCamera,
   evaluateLayer,
+  evaluateLayerEffects,
+  evaluateLighting,
+  evaluateTrack,
   findKeyframeAtTime,
   moveKeyframe,
   removeKeyframe,
@@ -58,11 +82,21 @@ import {
   type AspectRatio,
   type CameraAnimatableProperty,
   type EasingType,
+  type EffectAnimatableProperty,
   type Layer,
   type LayerAnimatableProperty,
+  type LayerEffects,
+  type LayerMaskConfig,
+  type LayerMotionPath,
+  type LayerTransitionConfig,
+  type LightingAnimatableProperty,
+  type LightingConfig,
+  type MediaCrop,
   type Project,
   type ProjectAsset,
+  type ProjectAudioSettings,
   type ProjectBackground,
+  type ProjectCaptions,
   type ResolutionPreset,
   type ShapeKind,
   type VectorPathData,
@@ -79,6 +113,8 @@ import {
   saveProjectToDb,
   type ProjectSummary,
 } from './storage/indexedDb';
+import { BackgroundControls } from './components/BackgroundControls';
+import { CropModal } from './components/CropModal';
 import { DownloadWebsite } from './components/DownloadWebsite';
 import { ExportModal } from './components/ExportModal';
 import { HomeScreen } from './components/HomeScreen';
@@ -86,25 +122,60 @@ import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { MediaLibraryPanel } from './components/MediaLibraryPanel';
 import { MobilePanels, type MobilePanelId } from './components/MobilePanels';
 import { NewProjectModal } from './components/NewProjectModal';
+import { type ObjectTransformPatch } from './components/ObjectTransformOverlay';
 import { PreviewStage, type PreviewStageHandle } from './components/PreviewStage';
 import { PropertiesPanel, type SelectedKeyframeRef } from './components/PropertiesPanel';
 import { ProjectsModal } from './components/ProjectsModal';
+import { TemplatesPanel, type TemplateApplyMode } from './components/TemplatesPanel';
 import { type TimelineMenuAction } from './components/TimelineContextMenu';
 import { TimelinePanel, type TimelinePanelHandle } from './components/TimelinePanel';
 import { TopBar } from './components/TopBar';
 import { UpdateSettingsModal } from './components/UpdateSettingsModal';
+import { CaptionsPanel } from './components/CaptionsPanel';
+import { PlacePanel } from './components/PlacePanel';
+import { RecipesPanel } from './components/RecipesPanel';
+import { VoicePanel } from './components/VoicePanel';
+import { alignLayers, computeLayerBoundingBox, getStageWorldBounds, type AlignAction } from './engine/alignMath';
+import { type MotionRecipe } from './engine/recipes';
+import { objectSvgToDataUrl, type DesignObjectItem } from './engine/objectsCatalog';
+import type { ProjectTemplate } from './engine/templates';
+import {
+  DEFAULT_STICKMAN_POSE,
+  clonePose,
+  createDefaultStickmanContent,
+  upsertPoseKeyframe,
+} from './engine/stickman';
+import { hasPoseChanged, renderWarpedPhotoDataUrl } from './engine/photoWarp';
+import type { ImageLayer, StickmanLayer, StickmanPose } from './engine/types';
+import { PeoplePanel } from './components/PeoplePanel';
+import {
+  PersonSketchModal,
+  type PersonSketchCommitPayload,
+} from './components/PersonSketchModal';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
 import { useKeyboardCapability } from './hooks/useKeyboardCapability';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import type { ShortcutContext } from './shortcuts/types';
 import { useShortcutManager } from './shortcuts/useShortcutManager';
 
-type SidebarTab = 'media' | 'layers' | null;
+type SidebarTab =
+  | 'media'
+  | 'layers'
+  | 'templates'
+  | 'background'
+  | 'people'
+  | 'recipes'
+  | 'captions'
+  | 'voice'
+  | 'place'
+  | null;
 
 export default function App() {
   const initialProject = useMemo(() => createStarterProject(), []);
   const [history, setHistory] = useState(() => createHistory(initialProject, 50));
   const project = history.present;
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
   const [activeView, setActiveView] = useState<'home' | 'editor' | 'website'>('home');
   const [projectsLoading, setProjectsLoading] = useState(true);
@@ -125,6 +196,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(1.2);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLooping, setIsLooping] = useState(true);
+  const [showSafeAreas, setShowSafeAreas] = useState(false);
 
   const isMobileViewport = useIsMobileViewport();
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'unsaved'>('saved');
@@ -132,12 +204,19 @@ export default function App() {
   const [showExport, setShowExport] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showUpdatesModal, setShowUpdatesModal] = useState(false);
+  const [cropModalLayerId, setCropModalLayerId] = useState<string | null>(null);
   const [mobilePanel, setMobilePanel] = useState<MobilePanelId | null>(null);
   const [tabletPropertiesOpen, setTabletPropertiesOpen] = useState(false);
   const [textCollapsed, setTextCollapsed] = useState(false);
   const [textAutoFocus, setTextAutoFocus] = useState(false);
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [penMode, setPenMode] = useState<'none' | 'draw' | 'edit'>('none');
+  const [editingMotionPath, setEditingMotionPath] = useState(false);
+  const [editingStickmanJoints, setEditingStickmanJoints] = useState(false);
+  const [personSketchModal, setPersonSketchModal] = useState<{
+    open: boolean;
+    photo: { name: string; src: string; width: number; height: number } | null;
+  }>({ open: false, photo: null });
   const [stageTool, setStageTool] = useState<'select' | 'hand'>('select');
   const [timelineViewMode, setTimelineViewMode] = useState<'timeline' | 'graph'>('timeline');
   const [shortcutsModal, setShortcutsModal] = useState<{
@@ -500,6 +579,114 @@ export default function App() {
     showToast(`Added "${layer.name}"`);
   };
 
+  const handleAddDesignObject = (item: DesignObjectItem) => {
+    if (item.shapeKind) {
+      handleAddShape(item.shapeKind);
+      return;
+    }
+    const dataUrl = objectSvgToDataUrl(item.svg);
+    const asset: ProjectAsset = {
+      id: createId('obj'),
+      name: item.name,
+      mimeType: 'image/svg+xml',
+      src: dataUrl,
+      width: 512,
+      height: 512,
+      source: 'sample',
+      createdAt: Date.now(),
+    };
+    const layer = createImageLayer(asset, {
+      name: item.name,
+      inPoint: 0,
+      outPoint: project.duration,
+      transform: {
+        x: roundTo((Math.random() - 0.5) * 1.6, 2),
+        y: roundTo((Math.random() - 0.5) * 1.0, 2),
+        z: 0.35 + project.layers.length * 0.02,
+        scale: 100,
+        rotation: 0,
+        opacity: 100,
+      },
+      content: {
+        assetId: asset.id,
+        src: dataUrl,
+        fit: 'contain',
+        width: item.worldWidth,
+        height: item.worldHeight,
+        borderRadius: 0,
+        borderColor: '#FFFFFF',
+        borderWidth: 0,
+        shadow: false,
+      },
+    });
+    commitProject((p) => ({
+      ...p,
+      layers: [...p.layers, layer],
+    }));
+    selectSingleLayer(layer.id);
+    showToast(`Added "${item.name}"`);
+  };
+
+  const handleApplyTemplate = async (template: ProjectTemplate, mode: TemplateApplyMode) => {
+    const built = template.buildProject();
+    if (mode === 'new-project') {
+      // Safeguard: persist current project before switching to a fresh template project
+      try {
+        await saveProjectToDb(project, { setActive: false });
+      } catch {
+        // Proceed even if storage is unavailable
+      }
+      try {
+        const saved = await saveProjectToDb(built, { setActive: true });
+        setHistory(createHistory(saved, 50));
+        setSavedProjects(await listProjectsFromDb());
+        setSaveState('saved');
+      } catch {
+        setHistory(createHistory(built, 50));
+        setSaveState('unsaved');
+      }
+      selectSingleLayer(built.layers[built.layers.length - 1]?.id ?? null);
+      setSelectedKeyframe(null);
+      setCurrentTime(0);
+      setIsPlaying(false);
+      setPenMode('none');
+      setStageTool('select');
+      showToast(`Created project from "${template.name}" (previous project saved)`);
+      return;
+    }
+
+    if (mode === 'add-layers') {
+      const cloned = built.layers.map((l) => cloneLayerWithNewId(l));
+      commitProject((p) => ({
+        ...p,
+        duration: Math.max(p.duration, built.duration),
+        layers: [...p.layers, ...cloned],
+      }));
+      if (cloned[cloned.length - 1]) {
+        selectSingleLayer(cloned[cloned.length - 1].id);
+      }
+      setCurrentTime(0);
+      setIsPlaying(false);
+      showToast(`Added ${cloned.length} layers from "${template.name}"`);
+      return;
+    }
+
+    // Undoable replace inside current project
+    commitProject((p) => ({
+      ...p,
+      aspectRatio: built.aspectRatio,
+      resolution: built.resolution,
+      duration: built.duration,
+      background: built.background,
+      lighting: built.lighting,
+      layers: built.layers.map((l) => cloneLayerWithNewId(l)),
+    }));
+    setSelectedKeyframe(null);
+    setCurrentTime(0);
+    setIsPlaying(false);
+    showToast(`Applied "${template.name}" (Ctrl+Z to undo)`);
+  };
+
   const handleAddComposition = (startTime?: number) => {
     const inPoint = startTime !== undefined ? Math.max(0, roundTo(startTime, 3)) : 0;
     const outPoint =
@@ -851,6 +1038,83 @@ export default function App() {
     }));
   };
 
+  const handleTransformLayer = (
+    layerId: string,
+    patch: ObjectTransformPatch,
+    commit: boolean,
+  ) => {
+    applyDragUpdate((p) => ({
+      ...p,
+      layers: p.layers.map((l) => {
+        if (l.id !== layerId || l.locked) return l;
+
+        const nextTransform = { ...l.transform };
+        const nextKeyframes = { ...l.keyframes };
+
+        const applyAnimatable = (prop: 'x' | 'y' | 'scale' | 'rotation', val: number | undefined) => {
+          if (typeof val !== 'number' || !Number.isFinite(val)) return;
+          const track = l.keyframes[prop];
+          if (track && track.length > 0) {
+            nextKeyframes[prop] = upsertKeyframe(track, currentTime, val, 'easeInOut', p.duration);
+          } else {
+            nextTransform[prop] = val;
+          }
+        };
+
+        applyAnimatable('x', patch.x);
+        applyAnimatable('y', patch.y);
+        applyAnimatable('scale', patch.scale);
+        applyAnimatable('rotation', patch.rotation);
+
+        let nextContent = l.content;
+        if (
+          (typeof patch.width === 'number' || typeof patch.height === 'number') &&
+          (l.type === 'image' ||
+            l.type === 'video' ||
+            l.type === 'composition' ||
+            (l.type === 'shape' && l.content.shape !== 'path'))
+        ) {
+          nextContent = {
+            ...l.content,
+            ...(typeof patch.width === 'number' ? { width: roundTo(patch.width, 3) } : {}),
+            ...(typeof patch.height === 'number' ? { height: roundTo(patch.height, 3) } : {}),
+          } as typeof l.content;
+        }
+
+        return {
+          ...l,
+          transform: nextTransform,
+          keyframes: nextKeyframes,
+          content: nextContent,
+        } as Layer;
+      }),
+    }), commit);
+  };
+
+  const handleApplyLayerCrop = (
+    layerId: string,
+    crop: MediaCrop | undefined,
+    size: { width: number; height: number },
+  ) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) => {
+        if (l.id !== layerId || (l.type !== 'image' && l.type !== 'video')) return l;
+        return {
+          ...l,
+          content: {
+            ...l.content,
+            crop,
+            width: size.width,
+            height: size.height,
+          },
+        } as Layer;
+      }),
+    }));
+    setCropModalLayerId(null);
+    showToast(crop ? 'Crop applied' : 'Crop reset to full frame');
+  };
+
   const handleToggleLayerKeyframe = (layerId: string, prop: LayerAnimatableProperty) => {
     commitProject((p) => ({
       ...p,
@@ -950,7 +1214,10 @@ export default function App() {
         z: 10.6,
         targetX: 0,
         targetY: 0,
+        targetZ: 0,
         fov: 45,
+        roll: 0,
+        shake: 0,
       };
       const nextKeyframes = { ...p.camera.keyframes };
       for (const prop of Object.keys(defaults) as CameraAnimatableProperty[]) {
@@ -974,6 +1241,376 @@ export default function App() {
       };
     });
     showToast('Camera framing reset (keyframes preserved)');
+  };
+
+  const handleApplyCameraPreset = (presetId: string) => {
+    const preset = CAMERA_MOTION_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
+    commitProject((p) => ({
+      ...p,
+      camera: preset.apply(p.camera, p.duration),
+    }));
+    showToast(`Applied camera preset: ${preset.label}`);
+  };
+
+  const handleSetEffectValue = (
+    layerId: string,
+    prop: EffectAnimatableProperty,
+    value: number,
+    commit = false,
+  ) => {
+    applyDragUpdate(
+      (p) => ({
+        ...p,
+        layers: p.layers.map((l) => {
+          if (l.id !== layerId || l.locked) return l;
+          const track = l.effectKeyframes?.[prop];
+          const nextEffects = {
+            ...DEFAULT_LAYER_EFFECTS,
+            ...(l.effects ?? {}),
+            [prop]: value,
+          };
+          const nextEffectKfs =
+            track && track.length > 0
+              ? {
+                  ...(l.effectKeyframes ?? {}),
+                  [prop]: upsertKeyframe(track, currentTime, value, 'easeInOut', p.duration),
+                }
+              : l.effectKeyframes;
+          return {
+            ...l,
+            effects: nextEffects,
+            effectKeyframes: nextEffectKfs,
+          };
+        }),
+      }),
+      commit,
+    );
+  };
+
+  const handleToggleEffectKeyframe = (layerId: string, prop: EffectAnimatableProperty) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) => {
+        if (l.id !== layerId || l.locked) return l;
+        const track = l.effectKeyframes?.[prop];
+        const match = findKeyframeAtTime(track, currentTime);
+        if (match) {
+          return {
+            ...l,
+            effectKeyframes: {
+              ...(l.effectKeyframes ?? {}),
+              [prop]: removeKeyframe(track, match.id),
+            },
+          };
+        }
+        const currentVal = evaluateLayerEffects(l, currentTime)[prop] ?? 0;
+        return {
+          ...l,
+          effectKeyframes: {
+            ...(l.effectKeyframes ?? {}),
+            [prop]: upsertKeyframe(track, currentTime, currentVal, 'easeInOut', p.duration),
+          },
+        };
+      }),
+    }));
+  };
+
+  const handleUpdateEffects = (
+    layerId: string,
+    patch: Partial<LayerEffects>,
+    commit = true,
+  ) => {
+    applyDragUpdate(
+      (p) => ({
+        ...p,
+        layers: p.layers.map((l) =>
+          l.id === layerId && !l.locked
+            ? { ...l, effects: { ...DEFAULT_LAYER_EFFECTS, ...(l.effects ?? {}), ...patch } }
+            : l,
+        ),
+      }),
+      commit,
+    );
+  };
+
+  const handleSetBlendMode = (layerId: string, blendMode: NonNullable<Layer['blendMode']>) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) => (l.id === layerId && !l.locked ? { ...l, blendMode } : l)),
+    }));
+  };
+
+  const handleUpdateMotionPath = (
+    layerId: string,
+    patch: Partial<LayerMotionPath> | null,
+    commit = true,
+  ) => {
+    if (patch === null) {
+      setEditingMotionPath(false);
+    }
+    applyDragUpdate(
+      (p) => ({
+        ...p,
+        layers: p.layers.map((l) => {
+          if (l.id !== layerId || l.locked) return l;
+          if (patch === null) {
+            return { ...l, motionPath: undefined };
+          }
+          const existing = l.motionPath;
+          const nextMp: LayerMotionPath = {
+            enabled: patch.enabled ?? existing?.enabled ?? true,
+            path: patch.path ?? existing?.path ?? { closed: false, points: [] },
+            progress: patch.progress ?? existing?.progress ?? 0,
+            autoOrient: patch.autoOrient ?? existing?.autoOrient ?? false,
+            orientOffset: patch.orientOffset ?? existing?.orientOffset ?? 0,
+            loopMode: patch.loopMode ?? existing?.loopMode ?? 'once',
+            speed: patch.speed ?? existing?.speed ?? 1,
+            showPath: patch.showPath ?? existing?.showPath ?? true,
+            keyframes: patch.keyframes ?? existing?.keyframes,
+          };
+          return { ...l, motionPath: nextMp };
+        }),
+      }),
+      commit,
+    );
+  };
+
+  const handleSetMotionPathProgress = (layerId: string, value: number, commit = false) => {
+    applyDragUpdate(
+      (p) => ({
+        ...p,
+        layers: p.layers.map((l) => {
+          if (l.id !== layerId || l.locked || !l.motionPath) return l;
+          const track = l.motionPath.keyframes?.progress;
+          return {
+            ...l,
+            motionPath: {
+              ...l.motionPath,
+              progress: value,
+              keyframes:
+                track && track.length > 0
+                  ? {
+                      ...l.motionPath.keyframes,
+                      progress: upsertKeyframe(track, currentTime, value, 'easeInOut', p.duration),
+                    }
+                  : l.motionPath.keyframes,
+            },
+          };
+        }),
+      }),
+      commit,
+    );
+  };
+
+  const handleToggleMotionPathProgressKf = (layerId: string) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) => {
+        if (l.id !== layerId || l.locked || !l.motionPath) return l;
+        const track = l.motionPath.keyframes?.progress;
+        const match = findKeyframeAtTime(track, currentTime);
+        if (match) {
+          return {
+            ...l,
+            motionPath: {
+              ...l.motionPath,
+              keyframes: { ...l.motionPath.keyframes, progress: removeKeyframe(track, match.id) },
+            },
+          };
+        }
+        const curVal = evaluateTrack(track, currentTime, l.motionPath.progress ?? 0);
+        return {
+          ...l,
+          motionPath: {
+            ...l.motionPath,
+            keyframes: {
+              ...l.motionPath.keyframes,
+              progress: upsertKeyframe(track, currentTime, curVal, 'easeInOut', p.duration),
+            },
+          },
+        };
+      }),
+    }));
+  };
+
+  const handleApplyAction = (
+    layerId: string,
+    opts: {
+      actionId: string;
+      startMode: 'in' | 'playhead' | 'out';
+      duration: number;
+      intensity: number;
+      easing: EasingType;
+    },
+  ) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) => {
+        if (l.id !== layerId || l.locked) return l;
+        const startTime =
+          opts.startMode === 'in'
+            ? l.inPoint
+            : opts.startMode === 'out'
+              ? Math.max(l.inPoint, l.outPoint - opts.duration)
+              : currentTime;
+        return applyAnimationActionToLayer(l, {
+          actionId: opts.actionId,
+          startTime,
+          duration: opts.duration,
+          projectDuration: p.duration,
+          intensity: opts.intensity,
+          easing: opts.easing,
+        });
+      }),
+    }));
+    const label = ANIMATION_ACTIONS.find((a) => a.id === opts.actionId)?.label ?? opts.actionId;
+    showToast(`Applied animation: ${label}`);
+  };
+
+  const handleReverseLayerKeyframes = (layerId: string) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) =>
+        l.id === layerId && !l.locked ? reverseLayerKeyframes(l) : l,
+      ),
+    }));
+    showToast('Reversed layer keyframes');
+  };
+
+  const handleCenterLayer = (layerId: string) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) =>
+        l.id === layerId && !l.locked
+          ? { ...l, transform: { ...l.transform, x: 0, y: 0 } }
+          : l,
+      ),
+    }));
+  };
+
+  const handleClearLayerKeyframes = (layerId: string) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) =>
+        l.id === layerId && !l.locked
+          ? {
+              ...l,
+              keyframes: {},
+              effectKeyframes: undefined,
+              motionPath: l.motionPath ? { ...l.motionPath, keyframes: {} } : undefined,
+            }
+          : l,
+      ),
+    }));
+    showToast('Cleared layer keyframes');
+  };
+
+  const handleUpdateLighting = (patch: Partial<LightingConfig>, commit = true) => {
+    applyDragUpdate(
+      (p) => ({
+        ...p,
+        lighting: {
+          ...DEFAULT_LIGHTING_CONFIG,
+          ...(p.lighting ?? {}),
+          ...patch,
+          keyframes: patch.keyframes ?? p.lighting?.keyframes ?? {},
+        },
+      }),
+      commit,
+    );
+  };
+
+  const handleSetLightingKfValue = (
+    prop: LightingAnimatableProperty,
+    value: number,
+    commit = false,
+  ) => {
+    applyDragUpdate(
+      (p) => {
+        const cur = p.lighting ?? DEFAULT_LIGHTING_CONFIG;
+        const track = cur.keyframes?.[prop];
+        const nextKfs =
+          track && track.length > 0
+            ? {
+                ...(cur.keyframes ?? {}),
+                [prop]: upsertKeyframe(track, currentTime, value, 'easeInOut', p.duration),
+              }
+            : cur.keyframes;
+        return {
+          ...p,
+          lighting: {
+            ...DEFAULT_LIGHTING_CONFIG,
+            ...cur,
+            preset: 'custom',
+            [prop]: value,
+            keyframes: nextKfs,
+          },
+        };
+      },
+      commit,
+    );
+  };
+
+  const handleToggleLightingKeyframe = (prop: LightingAnimatableProperty) => {
+    commitProject((p) => {
+      const cur = p.lighting ?? DEFAULT_LIGHTING_CONFIG;
+      const track = cur.keyframes?.[prop];
+      const match = findKeyframeAtTime(track, currentTime);
+      if (match) {
+        return {
+          ...p,
+          lighting: {
+            ...DEFAULT_LIGHTING_CONFIG,
+            ...cur,
+            keyframes: { ...(cur.keyframes ?? {}), [prop]: removeKeyframe(track, match.id) },
+          },
+        };
+      }
+      const val = evaluateLighting(cur, currentTime)[prop];
+      return {
+        ...p,
+        lighting: {
+          ...DEFAULT_LIGHTING_CONFIG,
+          ...cur,
+          keyframes: {
+            ...(cur.keyframes ?? {}),
+            [prop]: upsertKeyframe(track, currentTime, val, 'easeInOut', p.duration),
+          },
+        },
+      };
+    });
+  };
+
+  const handleUploadBackgroundImage = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) return;
+      const asset: ProjectAsset = {
+        id: createId('bg'),
+        name: file.name || 'Background Image',
+        mimeType: file.type || 'image/png',
+        src,
+        width: 1920,
+        height: 1080,
+        source: 'upload',
+        createdAt: Date.now(),
+      };
+      commitProject((p) => ({
+        ...p,
+        assets: [...p.assets, asset],
+        background: {
+          ...p.background,
+          type: 'image',
+          imageSrc: src,
+          imageFit: p.background.imageFit ?? 'cover',
+          imageOpacity: p.background.imageOpacity ?? 100,
+        },
+      }));
+      showToast('Background image updated');
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleAddKeyframeAtPlayhead = () => {
@@ -1307,6 +1944,29 @@ export default function App() {
     handlePasteAtTime(currentTime);
   };
 
+  const handlePasteOnStage = () => {
+    if (clipboardRef.current.length === 0) {
+      showToast('Clipboard is empty');
+      return;
+    }
+    const res = pasteLayersAtTime(clipboardRef.current, currentTime, project.layers, {
+      fps: project.fps,
+      snap: true,
+      offsetX: 0.35,
+      offsetY: -0.25,
+    });
+    if (!res) return;
+    commitProject((p) => ({
+      ...p,
+      duration: Math.max(p.duration, Math.min(MAX_COMPOSITION_DURATION, res.maxOut)),
+      layers: res.layers,
+    }));
+    const newIds = res.pasted.map((c) => c.id);
+    setSelectedLayerIds(newIds);
+    setSelectedLayerId(newIds[newIds.length - 1] ?? null);
+    showToast(`Pasted ${res.pasted.length} object${res.pasted.length === 1 ? '' : 's'}`);
+  };
+
   const handleDuplicateSelected = (targetIdOverride?: string) => {
     const activeIds = getActiveLayerIds();
     const effectiveIds =
@@ -1539,6 +2199,18 @@ export default function App() {
     const safeFps = Math.max(20, Math.min(60, Math.round(fps)));
     commitProject((p) => ({ ...p, fps: safeFps }));
     showToast(`Timeline frame rate set to ${safeFps} fps`);
+  };
+
+  const handleUpdateProjectMeta = (patch: Partial<{ duration: number; fps: number; name: string }>) => {
+    if (patch.duration !== undefined) {
+      handleChangeDuration(patch.duration);
+    }
+    if (patch.fps !== undefined) {
+      handleChangeFps(patch.fps);
+    }
+    if (patch.name !== undefined) {
+      commitProject((p) => ({ ...p, name: patch.name! }));
+    }
   };
 
   const handleCreateGroupFromContext = (clickedTime: number) => {
@@ -1813,7 +2485,7 @@ export default function App() {
     return validated.preset;
   };
 
-  const toggleSidebarTab = (target: 'media' | 'layers') => {
+  const toggleSidebarTab = (target: Exclude<SidebarTab, null>) => {
     setSidebarTab((prev) => {
       const next = prev === target ? null : target;
       if (next && typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -1821,6 +2493,493 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleUpdateLayerTransition = useCallback(
+    (layerId: string, patch: Partial<LayerTransitionConfig>) => {
+      setHistory((prev) => {
+        const nextLayers = prev.present.layers.map((l) => {
+          if (l.id !== layerId) return l;
+          return {
+            ...l,
+            transition: {
+              ...(l.transition ?? {
+                inType: 'none',
+                inDuration: 0.5,
+                inEasing: 'easeOut',
+                outType: 'none',
+                outDuration: 0.5,
+                outEasing: 'easeIn',
+              }),
+              ...patch,
+            },
+          };
+        });
+        return pushHistory(prev, { ...prev.present, layers: nextLayers });
+      });
+    },
+    [],
+  );
+
+  const handleUpdateLayerMask = useCallback(
+    (layerId: string, patch: Partial<LayerMaskConfig>) => {
+      setHistory((prev) => {
+        const nextLayers = prev.present.layers.map((l) => {
+          if (l.id !== layerId) return l;
+          return {
+            ...l,
+            mask: {
+              ...(l.mask ?? {
+                enabled: true,
+                type: 'rect',
+                x: 0,
+                y: 0,
+                width: 1.0,
+                height: 1.0,
+                rotation: 0,
+                feather: 0,
+                expansion: 0,
+                opacity: 100,
+                invert: false,
+              }),
+              ...patch,
+            },
+          };
+        });
+        return pushHistory(prev, { ...prev.present, layers: nextLayers });
+      });
+    },
+    [],
+  );
+
+  const handleUpdateProjectCaptions = useCallback(
+    (patch: Partial<ProjectCaptions>) => {
+      setHistory((prev) => {
+        const nextCaptions: ProjectCaptions = {
+          ...(prev.present.captions ?? {
+            enabled: true,
+            blocks: [],
+            stylePreset: 'boxed',
+            fontSize: 28,
+            color: '#FFFFFF',
+            backgroundColor: 'rgba(9, 13, 22, 0.82)',
+            backgroundPadding: 12,
+            borderRadius: 10,
+            positionY: 14,
+            highlightActiveWord: true,
+          }),
+          ...patch,
+        };
+        return pushHistory(prev, { ...prev.present, captions: nextCaptions });
+      });
+    },
+    [],
+  );
+
+  const handleUpdateProjectAudioSettings = useCallback(
+    (patch: Partial<ProjectAudioSettings>) => {
+      setHistory((prev) => {
+        const nextAudio: ProjectAudioSettings = {
+          ...(prev.present.audioSettings ?? {
+            masterVolume: 100,
+            masterMuted: false,
+            duckingAmount: 60,
+            duckingEnabled: true,
+          }),
+          ...patch,
+        };
+        return pushHistory(prev, { ...prev.present, audioSettings: nextAudio });
+      });
+    },
+    [],
+  );
+
+  const handleApplyRecipe = useCallback(
+    (recipe: MotionRecipe) => {
+      if (!selectedLayerId) return;
+      setHistory((prev) => {
+        const targetLayer = prev.present.layers.find((l) => l.id === selectedLayerId);
+        if (!targetLayer) return prev;
+        const updatedLayer = recipe.applyToLayer(targetLayer, prev.present.duration);
+        const nextLayers = prev.present.layers.map((l) =>
+          l.id === selectedLayerId ? updatedLayer : l,
+        );
+        let nextProj = { ...prev.present, layers: nextLayers };
+        if (recipe.applyToProject) {
+          nextProj = recipe.applyToProject(nextProj);
+        }
+        return pushHistory(prev, nextProj);
+      });
+      showToast(`Applied "${recipe.name}" recipe`);
+    },
+    [selectedLayerId],
+  );
+
+  const handleAlignAction = useCallback(
+    (action: AlignAction) => {
+      const targetIds = selectedLayerIds.length ? selectedLayerIds : selectedLayerId ? [selectedLayerId] : [];
+      if (!targetIds.length) return;
+      setHistory((prev) => {
+        const nextLayers = alignLayers(prev.present.layers, targetIds, action, prev.present.aspectRatio);
+        return pushHistory(prev, { ...prev.present, layers: nextLayers });
+      });
+    },
+    [selectedLayerIds, selectedLayerId],
+  );
+
+  const handleResetLayerPosition = useCallback(() => {
+    if (!selectedLayerId) return;
+    setHistory((prev) => {
+      const nextLayers = prev.present.layers.map((l) =>
+        l.id === selectedLayerId
+          ? { ...l, transform: { ...l.transform, x: 0, y: 0 } }
+          : l,
+      );
+      return pushHistory(prev, { ...prev.present, layers: nextLayers });
+    });
+  }, [selectedLayerId]);
+
+  const handleFitLayerToCanvas = useCallback(() => {
+    if (!selectedLayerId) return;
+    setHistory((prev) => {
+      const l = prev.present.layers.find((layer) => layer.id === selectedLayerId);
+      if (!l) return prev;
+      const b = computeLayerBoundingBox(l);
+      const stage = getStageWorldBounds(prev.present.aspectRatio);
+      const scaleX = (stage.width * 0.85) / Math.max(0.1, b.width / ((l.transform.scale || 100) / 100));
+      const scaleY = (stage.height * 0.85) / Math.max(0.1, b.height / ((l.transform.scale || 100) / 100));
+      const fitScale = Math.round(Math.min(scaleX, scaleY) * 100);
+      const nextLayers = prev.present.layers.map((layer) =>
+        layer.id === selectedLayerId
+          ? { ...layer, transform: { ...layer.transform, x: 0, y: 0, scale: Math.max(20, Math.min(300, fitScale)) } }
+          : layer,
+      );
+      return pushHistory(prev, { ...prev.present, layers: nextLayers });
+    });
+  }, [selectedLayerId]);
+
+  const handleUpdateLayerVolume = useCallback(
+    (layerId: string, volume: number, muted: boolean) => {
+      setHistory((prev) => {
+        const nextLayers = prev.present.layers.map((l) => {
+          if (l.id !== layerId) return l;
+          return {
+            ...l,
+            content: {
+              ...(l.content as unknown as Record<string, unknown>),
+              volume,
+              muted,
+            },
+          } as Layer;
+        });
+        return pushHistory(prev, { ...prev.present, layers: nextLayers });
+      });
+    },
+    [],
+  );
+
+  const handleAddRecordedAudioLayer = useCallback(
+    (blob: Blob, durationSec: number, name: string) => {
+      const assetId = createId('asset');
+      const audioUrl = URL.createObjectURL(blob);
+      const newAsset = {
+        id: assetId,
+        type: 'audio' as const,
+        name,
+        mimeType: 'audio/webm',
+        size: blob.size,
+        width: 0,
+        height: 0,
+        source: 'upload' as const,
+        createdAt: Date.now(),
+        src: audioUrl,
+        duration: durationSec,
+      };
+      setHistory((prev) => {
+        const inPt = Number(currentTime.toFixed(2));
+        const outPt = Number(Math.min(prev.present.duration, inPt + durationSec).toFixed(2));
+        const newLayer = createAudioLayer(newAsset, durationSec, {
+          inPoint: inPt,
+          outPoint: outPt > inPt ? outPt : inPt + durationSec,
+          name,
+        });
+        return pushHistory(prev, {
+          ...prev.present,
+          assets: [...prev.present.assets, newAsset],
+          layers: [...prev.present.layers, newLayer],
+        });
+      });
+      showToast(`Added voiceover "${name}" to timeline`);
+    },
+    [currentTime],
+  );
+
+  const handleOpenCreatePersonSketch = (photo?: {
+    name: string;
+    src: string;
+    width: number;
+    height: number;
+  }) => {
+    setIsPlaying(false);
+    setPersonSketchModal({ open: true, photo: photo ?? null });
+  };
+
+  const handleAddBlankStickman = () => {
+    const count = project.layers.filter((l) => l.type === 'stickman').length + 1;
+    const id = createId('stick');
+    const newLayer: StickmanLayer = {
+      id,
+      name: `Stickman ${count}`,
+      type: 'stickman',
+      visible: true,
+      locked: false,
+      inPoint: 0,
+      outPoint: project.duration,
+      transform: { x: 0, y: 0, z: 0.4, scale: 100, rotation: 0, opacity: 100 },
+      keyframes: {},
+      content: createDefaultStickmanContent(DEFAULT_STICKMAN_POSE, {
+        basePose: clonePose(DEFAULT_STICKMAN_POSE),
+        role: 'separate-character',
+        detectionSource: 'manual',
+      }),
+    };
+    commitProject((p) => ({ ...p, layers: [...p.layers, newLayer] }));
+    selectSingleLayer(id);
+    showToast(`Added ${newLayer.name}`);
+  };
+
+  const handleCommitPersonSketch = (payload: PersonSketchCommitPayload) => {
+    const aspect =
+      payload.photo.height > 0 ? payload.photo.width / payload.photo.height : 4 / 5;
+    const worldH = Math.min(6.4, Math.max(3.6, 5.4));
+    const worldW = worldH * aspect;
+    const isBoth = payload.mode === 'both';
+    const photoX = isBoth ? -Math.min(3.1, worldW * 0.62) : 0;
+    const charX = isBoth ? Math.min(3.1, worldW * 0.62) : 0;
+    const existingStickCount = project.layers.filter((l) => l.type === 'stickman').length;
+
+    const addedLayers: Layer[] = [];
+    let assetToAdd: ProjectAsset | null = null;
+    let photoLayerId: string | undefined;
+
+    if (payload.mode === 'photo-pose' || payload.mode === 'both') {
+      const assetId = createId('asset');
+      assetToAdd = {
+        id: assetId,
+        name: payload.photo.name,
+        mimeType: 'image/png',
+        src: payload.photo.src,
+        width: payload.photo.width,
+        height: payload.photo.height,
+        source: 'upload',
+        createdAt: Date.now(),
+      };
+      photoLayerId = createId('img');
+      const isWarped = Boolean(payload.photo.warpedSrc && payload.warpConfig);
+      const photoLayer: ImageLayer = {
+        id: photoLayerId,
+        name: isWarped ? `${payload.photo.name} (Photo Pose)` : `${payload.photo.name} (Photo)`,
+        type: 'image',
+        visible: true,
+        locked: false,
+        inPoint: 0,
+        outPoint: project.duration,
+        transform: { x: photoX, y: 0, z: 0, scale: 100, rotation: 0, opacity: 100 },
+        keyframes: {},
+        content: {
+          assetId,
+          src: payload.photo.warpedSrc ?? payload.photo.src,
+          originalSrc: payload.photo.src,
+          fit: 'contain',
+          width: worldW,
+          height: worldH,
+          borderRadius: 14,
+          borderColor: '#23314C',
+          borderWidth: 2,
+          shadow: true,
+          poseWarp: payload.warpConfig,
+        },
+      };
+      addedLayers.push(photoLayer);
+
+      const overlayStickman: StickmanLayer = {
+        id: createId('stick'),
+        name: `${payload.photo.name} (Pose Rig)`,
+        type: 'stickman',
+        visible: true,
+        locked: false,
+        inPoint: 0,
+        outPoint: project.duration,
+        transform: { x: photoX, y: 0, z: 0.35, scale: 100, rotation: 0, opacity: 80 },
+        keyframes: {},
+        content: createDefaultStickmanContent(payload.photoPose, {
+          basePose: clonePose(payload.baseDetectedPose),
+          poseKeyframes: payload.photoPoseKeyframes,
+          width: worldW,
+          height: worldH,
+          strokeColor: payload.style.photoStrokeColor,
+          strokeWidth: Math.max(3, Math.round(payload.style.strokeWidth * 0.75)),
+          jointColor: payload.style.jointColor,
+          headFilled: false,
+          showLabels: payload.style.showLabels,
+          role: 'photo-overlay',
+          linkedPhotoLayerId: photoLayerId,
+          detectionSource: payload.detectionSource,
+        }),
+      };
+      addedLayers.push(overlayStickman);
+    }
+
+    if (payload.mode === 'separate-stickman' || payload.mode === 'both') {
+      const charLayer: StickmanLayer = {
+        id: createId('stick'),
+        name: `Stickman ${existingStickCount + 1}`,
+        type: 'stickman',
+        visible: true,
+        locked: false,
+        inPoint: 0,
+        outPoint: project.duration,
+        transform: { x: charX, y: 0, z: 0.5, scale: 100, rotation: 0, opacity: 100 },
+        keyframes: {},
+        content: createDefaultStickmanContent(payload.characterPose, {
+          basePose: clonePose(payload.characterPose),
+          poseKeyframes: payload.characterPoseKeyframes,
+          width: worldW,
+          height: worldH,
+          strokeColor: payload.style.charStrokeColor,
+          strokeWidth: payload.style.strokeWidth,
+          jointColor: payload.style.jointColor,
+          headFilled: payload.style.headFilled,
+          showLabels: payload.style.showLabels,
+          role: 'separate-character',
+          detectionSource: payload.detectionSource,
+        }),
+      };
+      addedLayers.push(charLayer);
+    }
+
+    const focusId = addedLayers[addedLayers.length - 1]?.id ?? null;
+    commitProject((p) => ({
+      ...p,
+      assets: assetToAdd ? [...p.assets, assetToAdd] : p.assets,
+      layers: [...p.layers, ...addedLayers],
+    }));
+    if (focusId) selectSingleLayer(focusId);
+    showToast(
+      payload.mode === 'both'
+        ? payload.photo.warpedSrc
+          ? 'Added warped photo pose, rig & separate stickman'
+          : 'Added photo pose rig & separate stickman'
+        : payload.mode === 'photo-pose'
+          ? payload.photo.warpedSrc
+            ? 'Added warped photo pose & editable rig'
+            : 'Added photo & editable pose rig'
+          : 'Added separate editable stickman',
+    );
+  };
+
+  const warpTimerRef = useRef<number | null>(null);
+
+  const handleUpdateStickmanPose = (layerId: string, nextPose: StickmanPose) => {
+    let linkedPhotoId: string | undefined;
+    let basePoseForWarp: StickmanPose | undefined;
+
+    setHistory((h) => {
+      const nextProject = {
+        ...h.present,
+        updatedAt: Date.now(),
+        layers: h.present.layers.map((l) => {
+          if (l.id !== layerId || l.type !== 'stickman' || l.locked) return l;
+          if (l.content.role === 'photo-overlay' && l.content.linkedPhotoLayerId) {
+            linkedPhotoId = l.content.linkedPhotoLayerId;
+            basePoseForWarp = l.content.basePose ?? l.content.pose;
+          }
+          const kfs = l.content.poseKeyframes ?? [];
+          const updatedKfs =
+            kfs.length > 0
+              ? upsertPoseKeyframe(kfs, currentTime, nextPose, 'easeInOut', h.present.duration)
+              : kfs;
+          return {
+            ...l,
+            content: {
+              ...l.content,
+              pose: clonePose(nextPose),
+              poseKeyframes: updatedKfs,
+            },
+          };
+        }),
+      };
+      return replacePresent(h, nextProject);
+    });
+
+    // Live-warp the linked photo layer whenever its photo-overlay pose rig changes
+    if (linkedPhotoId && basePoseForWarp) {
+      const targetPhotoId = linkedPhotoId;
+      const restPose = clonePose(basePoseForWarp);
+      const editedPose = clonePose(nextPose);
+      if (warpTimerRef.current !== null) window.clearTimeout(warpTimerRef.current);
+      warpTimerRef.current = window.setTimeout(() => {
+        warpTimerRef.current = null;
+        const photoLayer = projectRef.current.layers.find(
+          (l): l is ImageLayer => l.id === targetPhotoId && l.type === 'image',
+        );
+        if (!photoLayer) return;
+        const originalSrc = photoLayer.content.originalSrc ?? photoLayer.content.src;
+        if (!originalSrc) return;
+        const warpOpts = {
+          strength: photoLayer.content.poseWarp?.strength ?? 1.0,
+          falloffPower: photoLayer.content.poseWarp?.falloffPower ?? 1.25,
+          pinBorders: photoLayer.content.poseWarp?.pinBorders ?? true,
+        };
+        if (!hasPoseChanged(restPose, editedPose)) {
+          setHistory((h) =>
+            replacePresent(h, {
+              ...h.present,
+              updatedAt: Date.now(),
+              layers: h.present.layers.map((l) =>
+                l.id === targetPhotoId && l.type === 'image'
+                  ? { ...l, content: { ...l.content, src: originalSrc, poseWarp: undefined } }
+                  : l,
+              ),
+            }),
+          );
+          return;
+        }
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          const warpedSrc = renderWarpedPhotoDataUrl(img, restPose, editedPose, warpOpts, 960);
+          setHistory((h) =>
+            replacePresent(h, {
+              ...h.present,
+              updatedAt: Date.now(),
+              layers: h.present.layers.map((l) =>
+                l.id === targetPhotoId && l.type === 'image'
+                  ? {
+                      ...l,
+                      content: {
+                        ...l.content,
+                        src: warpedSrc,
+                        originalSrc,
+                        poseWarp: { basePose: restPose, pose: editedPose, ...warpOpts },
+                      },
+                    }
+                  : l,
+              ),
+            }),
+          );
+        };
+        img.src = originalSrc;
+      }, 90);
+    }
+  };
+
+  const handleEditStickmanLayerJoints = (layerId: string) => {
+    setIsPlaying(false);
+    setPenMode('none');
+    setEditingMotionPath(false);
+    selectSingleLayer(layerId);
+    setEditingStickmanJoints(true);
   };
 
   const activeContexts = useMemo<ShortcutContext[]>(() => {
@@ -2225,7 +3384,7 @@ export default function App() {
           {/* Permanent Desktop & Tablet Left Sidebar Rail (>= 768px) */}
           <aside
             aria-label="Primary editor sidebar"
-            className="hidden md:flex w-14 shrink-0 bg-[#0B101C] border-r border-[#23314C] flex-col items-center py-2.5 gap-2 z-20"
+            className="hidden md:flex w-[68px] shrink-0 bg-[#0B101C] border-r border-[#23314C] flex-col items-center py-2.5 gap-2 z-20"
           >
             <button
               type="button"
@@ -2234,7 +3393,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'media'}
               title="Add Text, Shapes, Images & Pen Tool"
               onClick={() => toggleSidebarTab('media')}
-              className={`w-11 py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'media'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#CBD5E1] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -2251,7 +3410,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'layers'}
               title="Manage Layer Stack"
               onClick={() => toggleSidebarTab('layers')}
-              className={`w-11 py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'layers'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -2259,6 +3418,125 @@ export default function App() {
             >
               <Layers className="w-4 h-4" />
               <span className="text-[10px] font-medium leading-none">Layers</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-templates-btn"
+              aria-label="Templates"
+              aria-pressed={sidebarTab === 'templates'}
+              title="Ready-Made Editable Templates"
+              onClick={() => toggleSidebarTab('templates')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'templates'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <LayoutTemplate className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">Templates</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-background-btn"
+              aria-label="Background"
+              aria-pressed={sidebarTab === 'background'}
+              title="Background Color, Gradient & Image Settings"
+              onClick={() => toggleSidebarTab('background')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'background'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <Palette className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">BG</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-people-btn"
+              aria-label="People"
+              aria-pressed={sidebarTab === 'people'}
+              title="People — Create a Person Sketch & Editable Stickman"
+              onClick={() => toggleSidebarTab('people')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'people'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <PersonStanding className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">People</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-recipes-btn"
+              aria-label="Recipes"
+              aria-pressed={sidebarTab === 'recipes'}
+              title="Motion Recipes — Choreographed Multi-Property Presets"
+              onClick={() => toggleSidebarTab('recipes')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'recipes'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <Wand2 className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">Recipes</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-captions-btn"
+              aria-label="Captions"
+              aria-pressed={sidebarTab === 'captions'}
+              title="Captions & Subtitles Studio"
+              onClick={() => toggleSidebarTab('captions')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'captions'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <Subtitles className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">Captions</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-voice-btn"
+              aria-label="Voice"
+              aria-pressed={sidebarTab === 'voice'}
+              title="Voice & Audio Studio — Record Voiceover & Audio Ducking"
+              onClick={() => toggleSidebarTab('voice')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'voice'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <Mic className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">Voice</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-place-btn"
+              aria-label="Place"
+              aria-pressed={sidebarTab === 'place'}
+              title="Place & Alignment — Align, Distribute & Safe Area Guides"
+              onClick={() => toggleSidebarTab('place')}
+              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'place'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <Compass className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">Place</span>
             </button>
 
             {/* Tablet-only (768px-1023px) Properties drawer toggle; Desktop >= 1024px has Properties docked on right */}
@@ -2275,7 +3553,7 @@ export default function App() {
                   return next;
                 })
               }
-              className={`flex lg:hidden w-11 py-1.5 rounded-xl flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`flex lg:hidden w-[58px] py-1.5 rounded-xl flex-col items-center justify-center gap-0.5 transition-colors ${
                 tabletPropertiesOpen
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -2286,42 +3564,224 @@ export default function App() {
             </button>
           </aside>
 
-          {/* Asset Library & Layers Panel: inline docked (>= 768px), exact 272px at >= 1280px */}
+          {/* Asset Library, Layers, Templates, Background & People Panel: inline docked (>= 768px), exact 272px at >= 1280px */}
           {sidebarTab !== null && (
             <div className="hidden md:block w-[236px] lg:w-[244px] xl:w-[272px] shrink-0 border-r border-[#23314C] bg-[#0E1422] overflow-hidden z-10">
-              <MediaLibraryPanel
-                activeTab={sidebarTab}
-                onChangeTab={(next) => setSidebarTab(next)}
-                onClose={() => setSidebarTab(null)}
-                layers={project.layers}
-                assets={project.assets}
-                background={project.background}
-                selectedLayerId={selectedLayerId}
-                selectedLayerIds={selectedLayerIds}
-                onSelectLayer={handleSelectLayer}
-                onGroupSelected={handleGroupSelectedLayers}
-                onUngroupSelected={handleUngroupSelectedLayers}
-                onAddText={() => handleAddText()}
-                onAddShape={(shape) => handleAddShape(shape)}
-                onOpenPenTool={() => {
-                  setIsPlaying(false);
-                  if (window.innerWidth < 1024) setSidebarTab(null);
-                  setPenMode('draw');
-                }}
-                getShortcutLabel={
-                  keyboardCap.showShortcutHints ? shortcuts.getShortcutLabel : undefined
-                }
-                onAddSampleImage={handleAddSampleImage}
-                onUploadImage={(f) => handleUploadImage(f)}
-                onUploadVideo={(f) => handleUploadVideo(f)}
-                onUploadAudio={(f) => handleUploadAudio(f)}
-                onToggleVisibility={handleToggleVisibility}
-                onToggleLock={handleToggleLock}
-                onMoveLayerOrder={handleMoveLayerOrder}
-                onDuplicateLayer={handleDuplicateLayer}
-                onDeleteLayer={handleDeleteLayer}
-                onChangeBackground={handleChangeBackground}
-              />
+              {sidebarTab === 'recipes' ? (
+                <aside
+                  aria-label="Motion Recipes"
+                  data-testid="motion-recipes-panel"
+                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Wand2 className="w-4 h-4 text-[#23E2B8]" />
+                      <h2 className="text-xs font-semibold text-[#EEF2F7]">Recipes</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab(null)}
+                      aria-label="Close recipes panel"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                    <RecipesPanel
+                      activeLayer={selectedLayer}
+                      projectDuration={project.duration}
+                      onApplyRecipe={handleApplyRecipe}
+                    />
+                  </div>
+                </aside>
+              ) : sidebarTab === 'captions' ? (
+                <aside
+                  aria-label="Captions and Subtitles"
+                  data-testid="captions-subtitles-panel"
+                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Subtitles className="w-4 h-4 text-[#23E2B8]" />
+                      <h2 className="text-xs font-semibold text-[#EEF2F7]">Captions</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab(null)}
+                      aria-label="Close captions panel"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                    <CaptionsPanel
+                      captions={project.captions}
+                      currentTime={currentTime}
+                      projectDuration={project.duration}
+                      onUpdateCaptions={handleUpdateProjectCaptions}
+                      onSeek={(t) => {
+                        setIsPlaying(false);
+                        setCurrentTime(Math.max(0, Math.min(project.duration, t)));
+                      }}
+                    />
+                  </div>
+                </aside>
+              ) : sidebarTab === 'voice' ? (
+                <aside
+                  aria-label="Voice and Audio Studio"
+                  data-testid="voice-studio-panel"
+                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Mic className="w-4 h-4 text-[#23E2B8]" />
+                      <h2 className="text-xs font-semibold text-[#EEF2F7]">Voice & Audio</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab(null)}
+                      aria-label="Close voice panel"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                    <VoicePanel
+                      layers={project.layers}
+                      currentTime={currentTime}
+                      audioSettings={project.audioSettings}
+                      onUpdateAudioSettings={handleUpdateProjectAudioSettings}
+                      onUpdateLayerVolume={handleUpdateLayerVolume}
+                      onAddRecordedAudioLayer={handleAddRecordedAudioLayer}
+                      onSeek={(t) => {
+                        setIsPlaying(false);
+                        setCurrentTime(Math.max(0, Math.min(project.duration, t)));
+                      }}
+                    />
+                  </div>
+                </aside>
+              ) : sidebarTab === 'place' ? (
+                <aside
+                  aria-label="Place and Alignment"
+                  data-testid="place-alignment-panel"
+                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Compass className="w-4 h-4 text-[#23E2B8]" />
+                      <h2 className="text-xs font-semibold text-[#EEF2F7]">Place & Align</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab(null)}
+                      aria-label="Close place panel"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                    <PlacePanel
+                      selectedLayerIds={selectedLayerIds.length ? selectedLayerIds : (selectedLayerId ? [selectedLayerId] : [])}
+                      layers={project.layers}
+                      aspectRatio={project.aspectRatio}
+                      showSafeAreas={showSafeAreas}
+                      onToggleSafeAreas={() => setShowSafeAreas((v) => !v)}
+                      onAlignAction={handleAlignAction}
+                      onResetPosition={handleResetLayerPosition}
+                      onFitToCanvas={handleFitLayerToCanvas}
+                    />
+                  </div>
+                </aside>
+              ) : sidebarTab === 'people' ? (
+                <PeoplePanel
+                  stickmanLayers={project.layers.filter(
+                    (l): l is StickmanLayer => l.type === 'stickman',
+                  )}
+                  selectedLayerId={selectedLayerId}
+                  onClose={() => setSidebarTab(null)}
+                  onStartCreateSketch={handleOpenCreatePersonSketch}
+                  onAddBlankStickman={handleAddBlankStickman}
+                  onSelectLayer={(id) => selectSingleLayer(id)}
+                  onEditLayerJoints={handleEditStickmanLayerJoints}
+                />
+              ) : sidebarTab === 'templates' ? (
+                <TemplatesPanel
+                  onApplyTemplate={(tpl, mode) => {
+                    void handleApplyTemplate(tpl, mode);
+                  }}
+                  onClose={() => setSidebarTab(null)}
+                />
+              ) : sidebarTab === 'background' ? (
+                <aside
+                  aria-label="Background settings"
+                  data-testid="background-settings-panel"
+                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Palette className="w-4 h-4 text-[#23E2B8]" />
+                      <h2 className="text-xs font-semibold text-[#EEF2F7]">Background</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab(null)}
+                      aria-label="Close background panel"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                    <p className="text-[11px] text-[#93A3BD] leading-relaxed">
+                      Configure your composition backdrop separately from objects and layers.
+                    </p>
+                    <BackgroundControls
+                      background={project.background}
+                      assets={project.assets}
+                      onChange={handleChangeBackground}
+                      onUploadBackgroundImage={handleUploadBackgroundImage}
+                    />
+                  </div>
+                </aside>
+              ) : (
+                <MediaLibraryPanel
+                  activeTab={sidebarTab}
+                  onChangeTab={(next) => setSidebarTab(next)}
+                  onClose={() => setSidebarTab(null)}
+                  layers={project.layers}
+                  assets={project.assets}
+                  background={project.background}
+                  selectedLayerId={selectedLayerId}
+                  selectedLayerIds={selectedLayerIds}
+                  onSelectLayer={handleSelectLayer}
+                  onGroupSelected={handleGroupSelectedLayers}
+                  onUngroupSelected={handleUngroupSelectedLayers}
+                  onAddText={() => handleAddText()}
+                  onAddShape={(shape) => handleAddShape(shape)}
+                  onAddDesignObject={handleAddDesignObject}
+                  onOpenPenTool={() => {
+                    setIsPlaying(false);
+                    if (window.innerWidth < 1024) setSidebarTab(null);
+                    setPenMode('draw');
+                  }}
+                  getShortcutLabel={
+                    keyboardCap.showShortcutHints ? shortcuts.getShortcutLabel : undefined
+                  }
+                  onAddSampleImage={handleAddSampleImage}
+                  onUploadImage={(f) => handleUploadImage(f)}
+                  onUploadVideo={(f) => handleUploadVideo(f)}
+                  onUploadAudio={(f) => handleUploadAudio(f)}
+                  onToggleVisibility={handleToggleVisibility}
+                  onToggleLock={handleToggleLock}
+                  onMoveLayerOrder={handleMoveLayerOrder}
+                  onDuplicateLayer={handleDuplicateLayer}
+                  onDeleteLayer={handleDeleteLayer}
+                />
+              )}
             </div>
           )}
 
@@ -2344,8 +3804,27 @@ export default function App() {
             }}
             onFinishDrawPath={handleFinishDrawPath}
             onUpdateLayerPath={handleUpdateLayerPath}
-            onSelectLayer={selectSingleLayer}
+            editingMotionPath={editingMotionPath}
+            onUpdateLayerMotionPath={handleUpdateMotionPath}
+            onExitMotionPathEdit={() => setEditingMotionPath(false)}
+            editingStickmanJoints={editingStickmanJoints}
+            onUpdateStickmanPose={handleUpdateStickmanPose}
+            onExitStickmanJointEdit={() => setEditingStickmanJoints(false)}
+            onSelectLayer={(id) => {
+              if (id !== selectedLayerId) {
+                setEditingMotionPath(false);
+                setEditingStickmanJoints(false);
+              }
+              selectSingleLayer(id);
+            }}
             onDragLayerMove={handleDragLayerMove}
+            onTransformLayer={handleTransformLayer}
+            canPaste={clipboardCount > 0}
+            onDuplicateLayer={handleDuplicateLayer}
+            onCopyLayer={(id) => handleCopySelected(id)}
+            onPasteLayer={handlePasteOnStage}
+            onDeleteLayer={handleDeleteLayer}
+            onOpenCrop={(id) => setCropModalLayerId(id)}
             onTogglePlay={() => setIsPlaying((p) => !p)}
             onSeek={(t) => {
               setIsPlaying(false);
@@ -2354,6 +3833,8 @@ export default function App() {
             onToggleLoop={() => setIsLooping((l) => !l)}
             onResetCamera={handleResetCamera}
             onFullscreenChange={setIsPreviewFullscreen}
+            showSafeAreas={showSafeAreas}
+            onToggleSafeAreas={() => setShowSafeAreas((v) => !v)}
             onEditSelectedText={() => {
               if (window.innerWidth < 768) {
                 setTextCollapsed(false);
@@ -2369,8 +3850,8 @@ export default function App() {
           <div
             ref={propertiesContainerRef}
             className={`${
-              tabletPropertiesOpen ? 'hidden md:flex lg:block' : 'hidden lg:block'
-            } w-[248px] lg:w-[260px] xl:w-[292px] shrink-0 border-l bg-[#0E1422] flex-col overflow-hidden transition-all ${
+              tabletPropertiesOpen ? 'hidden md:flex' : 'hidden lg:flex'
+            } w-[248px] lg:w-[260px] xl:w-[292px] shrink-0 border-l bg-[#0E1422] flex-col min-h-0 overflow-hidden transition-all ${
               propertiesPulse
                 ? 'border-[#23E2B8] ring-2 ring-inset ring-[#23E2B8]/70'
                 : 'border-[#23314C]'
@@ -2389,10 +3870,21 @@ export default function App() {
                 </button>
               </div>
             )}
-            <div className="flex-1 min-h-0 overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
               <PropertiesPanel
                 layer={selectedLayer}
                 camera={project.camera}
+                lighting={project.lighting}
+                background={project.background}
+                assets={project.assets}
+                editingMotionPath={editingMotionPath}
+                allLayers={project.layers}
+                onChangeBackground={handleChangeBackground}
+                onUploadBackgroundImage={handleUploadBackgroundImage}
+                onUpdateProjectMeta={handleUpdateProjectMeta}
+                onSelectLayer={handleSelectLayer}
+                onUpdateTransition={handleUpdateLayerTransition}
+                onUpdateMask={handleUpdateLayerMask}
                 duration={project.duration}
                 fps={project.fps}
                 currentTime={currentTime}
@@ -2401,16 +3893,49 @@ export default function App() {
                 onSetLayerPropValue={handleSetLayerPropValue}
                 onToggleLayerKeyframe={handleToggleLayerKeyframe}
                 onUpdateLayerContent={handleUpdateLayerContent}
+                onSetEffectValue={handleSetEffectValue}
+                onToggleEffectKeyframe={handleToggleEffectKeyframe}
+                onUpdateEffects={handleUpdateEffects}
+                onSetBlendMode={handleSetBlendMode}
+                onUpdateMotionPath={handleUpdateMotionPath}
+                onToggleMotionPathProgressKf={handleToggleMotionPathProgressKf}
+                onSetMotionPathProgress={handleSetMotionPathProgress}
+                onToggleEditMotionPath={() => {
+                  setIsPlaying(false);
+                  setPenMode('none');
+                  setEditingMotionPath((v) => !v);
+                }}
+                onApplyAction={handleApplyAction}
+                onReverseLayerKeyframes={handleReverseLayerKeyframes}
+                onCenterLayer={handleCenterLayer}
+                onClearLayerKeyframes={handleClearLayerKeyframes}
+                onUpdateLighting={handleUpdateLighting}
+                onSetLightingKfValue={handleSetLightingKfValue}
+                onToggleLightingKeyframe={handleToggleLightingKeyframe}
                 onSetCameraPropValue={handleSetCameraPropValue}
                 onToggleCameraKeyframe={handleToggleCameraKeyframe}
+                onApplyCameraPreset={handleApplyCameraPreset}
                 onResetCamera={handleResetCamera}
                 onUpdateKeyframeEasing={handleUpdateKeyframeEasing}
                 onDeleteKeyframe={handleDeleteKeyframe}
                 isEditingPath={penMode === 'edit'}
                 onEditPath={() => {
                   setIsPlaying(false);
+                  setEditingMotionPath(false);
+                  setEditingStickmanJoints(false);
                   if (window.innerWidth < 1024) setTabletPropertiesOpen(false);
                   setPenMode((m) => (m === 'edit' ? 'none' : 'edit'));
+                }}
+                editingStickmanJoints={editingStickmanJoints}
+                onToggleEditStickmanJoints={() => {
+                  setIsPlaying(false);
+                  setPenMode('none');
+                  setEditingMotionPath(false);
+                  setEditingStickmanJoints((v) => !v);
+                }}
+                onSeekTo={(t) => {
+                  setIsPlaying(false);
+                  setCurrentTime(Math.max(0, Math.min(project.duration, t)));
                 }}
               />
             </div>
@@ -2529,6 +4054,10 @@ export default function App() {
           onSelectLayer={(id, multi) => handleSelectLayer(id, multi)}
           onAddText={() => handleAddText()}
           onAddShape={(shape) => handleAddShape(shape)}
+          onAddDesignObject={handleAddDesignObject}
+          onApplyTemplate={(tpl, mode) => {
+            void handleApplyTemplate(tpl, mode);
+          }}
           onAddComposition={() => handleAddComposition()}
           onOpenPenTool={() => {
             setIsPlaying(false);
@@ -2555,7 +4084,45 @@ export default function App() {
           onUpdateLayerContent={handleUpdateLayerContent}
           onSetCameraPropValue={handleSetCameraPropValue}
           onToggleCameraKeyframe={handleToggleCameraKeyframe}
+          onApplyCameraPreset={handleApplyCameraPreset}
           onResetCamera={handleResetCamera}
+          lighting={project.lighting}
+          editingMotionPath={editingMotionPath}
+          onSetEffectValue={handleSetEffectValue}
+          onToggleEffectKeyframe={handleToggleEffectKeyframe}
+          onUpdateEffects={handleUpdateEffects}
+          onSetBlendMode={handleSetBlendMode}
+          onUpdateMotionPath={handleUpdateMotionPath}
+          onToggleMotionPathProgressKf={handleToggleMotionPathProgressKf}
+          onSetMotionPathProgress={handleSetMotionPathProgress}
+          onToggleEditMotionPath={() => {
+            setIsPlaying(false);
+            setPenMode('none');
+            setEditingStickmanJoints(false);
+            setEditingMotionPath((v) => !v);
+          }}
+          editingStickmanJoints={editingStickmanJoints}
+          onToggleEditStickmanJoints={() => {
+            setIsPlaying(false);
+            setPenMode('none');
+            setEditingMotionPath(false);
+            setEditingStickmanJoints((v) => !v);
+          }}
+          onSeekTo={(t) => {
+            setIsPlaying(false);
+            setCurrentTime(Math.max(0, Math.min(project.duration, t)));
+          }}
+          onStartCreateSketch={handleOpenCreatePersonSketch}
+          onAddBlankStickman={handleAddBlankStickman}
+          onEditStickmanLayerJoints={handleEditStickmanLayerJoints}
+          onApplyAction={handleApplyAction}
+          onReverseLayerKeyframes={handleReverseLayerKeyframes}
+          onCenterLayer={handleCenterLayer}
+          onClearLayerKeyframes={handleClearLayerKeyframes}
+          onUpdateLighting={handleUpdateLighting}
+          onSetLightingKfValue={handleSetLightingKfValue}
+          onToggleLightingKeyframe={handleToggleLightingKeyframe}
+          onUploadBackgroundImage={handleUploadBackgroundImage}
           onUpdateKeyframeEasing={handleUpdateKeyframeEasing}
           onDeleteKeyframe={handleDeleteKeyframe}
           onChangeBackground={handleChangeBackground}
@@ -2691,6 +4258,36 @@ export default function App() {
           </form>
         </div>
       )}
+
+      {/* Media Crop Dialog (Image & Video layers) */}
+      {(() => {
+        const cropTarget = cropModalLayerId
+          ? project.layers.find(
+              (l) => l.id === cropModalLayerId && (l.type === 'image' || l.type === 'video'),
+            )
+          : null;
+        if (!cropTarget || (cropTarget.type !== 'image' && cropTarget.type !== 'video')) {
+          return null;
+        }
+        return (
+          <CropModal
+            layer={cropTarget}
+            currentTime={currentTime}
+            onApply={(crop, size) => handleApplyLayerCrop(cropTarget.id, crop, size)}
+            onCancel={() => setCropModalLayerId(null)}
+          />
+        );
+      })()}
+
+      {/* Create a Person Sketch Studio Modal */}
+      <PersonSketchModal
+        open={personSketchModal.open}
+        initialPhoto={personSketchModal.photo}
+        projectDuration={project.duration}
+        currentTime={currentTime}
+        onClose={() => setPersonSketchModal({ open: false, photo: null })}
+        onCommit={handleCommitPersonSketch}
+      />
 
       {/* Quiet Offline Indicator */}
       {!isOnline && (

@@ -1,4 +1,5 @@
 import { applyEasing } from './easing';
+import { samplePathPointAndTangent } from './pathMath';
 import {
   ASPECT_RATIO_PRESETS,
   type AspectRatio,
@@ -6,14 +7,63 @@ import {
   type CameraRig,
   type CameraState,
   type EasingType,
+  type EffectAnimatableProperty,
   type EvaluatedLayerState,
   type Keyframe,
   type Layer,
   type LayerAnimatableProperty,
+  type LayerEffects,
   type LayerTransform,
+  type LightingAnimatableProperty,
+  type LightingConfig,
   type Project,
   type StageDimensions,
 } from './types';
+
+import { DEFAULT_COLOR_WHEEL, hasActiveColorGrading, clampColorWheel } from './colorGrading';
+
+export const DEFAULT_LAYER_EFFECTS: LayerEffects = {
+  blur: 0,
+  brightness: 100,
+  contrast: 100,
+  exposure: 0,
+  saturate: 100,
+  vibrance: 0,
+  temperature: 0,
+  tint: 0,
+  hueRotate: 0,
+  grayscale: 0,
+  sepia: 0,
+  invert: 0,
+  glow: 0,
+  glowColor: '#23E2B8',
+  vignette: 0,
+  shadowsWheel: { ...DEFAULT_COLOR_WHEEL },
+  midtonesWheel: { ...DEFAULT_COLOR_WHEEL },
+  highlightsWheel: { ...DEFAULT_COLOR_WHEEL },
+};
+
+export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {
+  enabled: true,
+  preset: 'studio',
+  exposure: 1.0,
+  ambientColor: '#D9ECFF',
+  ambientIntensity: 1.0,
+  keyColor: '#FFF1DC',
+  keyIntensity: 0.0,
+  keyAngleX: 25,
+  keyAngleY: 35,
+  rimColor: '#23E2B8',
+  rimIntensity: 0.0,
+  rimAngle: -135,
+  spotlightEnabled: false,
+  spotlightColor: '#FFFFFF',
+  spotlightIntensity: 0.85,
+  spotlightX: 0,
+  spotlightY: 1,
+  spotlightRadius: 7.5,
+  keyframes: {},
+};
 
 export const KEYFRAME_EPSILON = 0.02; // seconds tolerance for "on keyframe" checks
 
@@ -202,16 +252,144 @@ export function updateKeyframePoint(
   );
 }
 
+export function evaluateLayerEffects(layer: Layer, time: number): LayerEffects {
+  const base = layer.effects ?? {};
+  const kf = layer.effectKeyframes ?? {};
+  return {
+    blur: clamp(evaluateTrack(kf.blur, time, base.blur ?? DEFAULT_LAYER_EFFECTS.blur), 0, 24),
+    brightness: clamp(
+      evaluateTrack(kf.brightness, time, base.brightness ?? DEFAULT_LAYER_EFFECTS.brightness),
+      0,
+      200,
+    ),
+    contrast: clamp(
+      evaluateTrack(kf.contrast, time, base.contrast ?? DEFAULT_LAYER_EFFECTS.contrast),
+      0,
+      200,
+    ),
+    exposure: clamp(
+      evaluateTrack(kf.exposure, time, base.exposure ?? DEFAULT_LAYER_EFFECTS.exposure ?? 0),
+      -100,
+      100,
+    ),
+    saturate: clamp(
+      evaluateTrack(kf.saturate, time, base.saturate ?? DEFAULT_LAYER_EFFECTS.saturate),
+      0,
+      250,
+    ),
+    vibrance: clamp(
+      evaluateTrack(kf.vibrance, time, base.vibrance ?? DEFAULT_LAYER_EFFECTS.vibrance ?? 0),
+      -100,
+      100,
+    ),
+    temperature: clamp(
+      evaluateTrack(kf.temperature, time, base.temperature ?? DEFAULT_LAYER_EFFECTS.temperature ?? 0),
+      -100,
+      100,
+    ),
+    tint: clamp(
+      evaluateTrack(kf.tint, time, base.tint ?? DEFAULT_LAYER_EFFECTS.tint ?? 0),
+      -100,
+      100,
+    ),
+    hueRotate: clamp(
+      evaluateTrack(kf.hueRotate, time, base.hueRotate ?? DEFAULT_LAYER_EFFECTS.hueRotate),
+      -180,
+      180,
+    ),
+    grayscale: clamp(
+      evaluateTrack(kf.grayscale, time, base.grayscale ?? DEFAULT_LAYER_EFFECTS.grayscale),
+      0,
+      100,
+    ),
+    sepia: clamp(evaluateTrack(kf.sepia, time, base.sepia ?? DEFAULT_LAYER_EFFECTS.sepia), 0, 100),
+    invert: clamp(
+      evaluateTrack(kf.invert, time, base.invert ?? DEFAULT_LAYER_EFFECTS.invert),
+      0,
+      100,
+    ),
+    glow: clamp(evaluateTrack(kf.glow, time, base.glow ?? DEFAULT_LAYER_EFFECTS.glow), 0, 100),
+    glowColor: base.glowColor || DEFAULT_LAYER_EFFECTS.glowColor,
+    vignette: clamp(
+      evaluateTrack(kf.vignette, time, base.vignette ?? DEFAULT_LAYER_EFFECTS.vignette),
+      0,
+      100,
+    ),
+    shadowsWheel: clampColorWheel(base.shadowsWheel),
+    midtonesWheel: clampColorWheel(base.midtonesWheel),
+    highlightsWheel: clampColorWheel(base.highlightsWheel),
+  };
+}
+
+export function hasActiveLayerEffects(effects: LayerEffects): boolean {
+  return (
+    effects.blur > 0.05 ||
+    hasActiveColorGrading(effects) ||
+    effects.grayscale > 0.1 ||
+    effects.sepia > 0.1 ||
+    effects.invert > 0.1 ||
+    effects.glow > 0.1 ||
+    effects.vignette > 0.1
+  );
+}
+
+export function evaluateLighting(lighting: LightingConfig | undefined, time: number): LightingConfig {
+  const base = lighting ?? DEFAULT_LIGHTING_CONFIG;
+  const kf = base.keyframes ?? {};
+  return {
+    ...base,
+    enabled: base.enabled !== false,
+    exposure: clamp(evaluateTrack(kf.exposure, time, base.exposure ?? 1.0), 0.4, 2.2),
+    ambientIntensity: clamp(
+      evaluateTrack(kf.ambientIntensity, time, base.ambientIntensity ?? 1.0),
+      0,
+      2.2,
+    ),
+    keyIntensity: clamp(evaluateTrack(kf.keyIntensity, time, base.keyIntensity ?? 0), 0, 2.5),
+    rimIntensity: clamp(evaluateTrack(kf.rimIntensity, time, base.rimIntensity ?? 0), 0, 2.2),
+    spotlightIntensity: clamp(
+      evaluateTrack(kf.spotlightIntensity, time, base.spotlightIntensity ?? 0.85),
+      0,
+      2.5,
+    ),
+  };
+}
+
 export function evaluateLayer(layer: Layer, time: number): EvaluatedLayerState {
   const base = layer.transform;
   const kf = layer.keyframes;
 
+  let x = evaluateTrack(kf.x, time, base.x);
+  let y = evaluateTrack(kf.y, time, base.y);
+  let rotation = evaluateTrack(kf.rotation, time, base.rotation);
+
+  const mp = layer.motionPath;
+  if (mp && mp.enabled && mp.path && mp.path.points.length >= 2) {
+    const rawProgress = evaluateTrack(mp.keyframes?.progress, time, mp.progress ?? 0) / 100;
+    const speed = Math.max(0.1, mp.speed || 1);
+    let t = rawProgress * speed;
+    if (mp.loopMode === 'loop') {
+      t = ((t % 1) + 1) % 1;
+    } else if (mp.loopMode === 'pingpong') {
+      const m = ((t % 2) + 2) % 2;
+      t = m <= 1 ? m : 2 - m;
+    } else {
+      t = clamp(t, 0, 1);
+    }
+    const sample = samplePathPointAndTangent(mp.path, t);
+    x = sample.x;
+    y = sample.y;
+    if (mp.autoOrient) {
+      rotation = sample.angleDeg + (mp.orientOffset || 0);
+    }
+  }
+
   const transform: LayerTransform = {
-    x: evaluateTrack(kf.x, time, base.x),
-    y: evaluateTrack(kf.y, time, base.y),
+    x,
+    y,
     z: evaluateTrack(kf.z, time, base.z),
-    scale: clamp(evaluateTrack(kf.scale, time, base.scale), 1, 500),
-    rotation: evaluateTrack(kf.rotation, time, base.rotation),
+    scale: clamp(evaluateTrack(kf.scale, time, base.scale), 1, 600),
+    rotation,
     opacity: clamp(evaluateTrack(kf.opacity, time, base.opacity), 0, 100),
   };
 
@@ -221,15 +399,32 @@ export function evaluateLayer(layer: Layer, time: number): EvaluatedLayerState {
   return { transform, visibleAtTime };
 }
 
-export function evaluateCamera(camera: CameraRig, time: number): CameraState {
+export function evaluateCamera(
+  camera: CameraRig,
+  time: number,
+): Required<CameraState> {
   const kf = camera.keyframes;
+  const shakeAmount = clamp(evaluateTrack(kf.shake, time, camera.shake ?? 0), 0, 100);
+  const shakeAmp = shakeAmount * 0.008;
+  // Deterministic handheld micro-shake so scrubbing/export stays frame-identical
+  const shakeX =
+    shakeAmp > 0 ? (Math.sin(time * 11.3) * 0.6 + Math.sin(time * 23.7 + 1.4) * 0.4) * shakeAmp : 0;
+  const shakeY =
+    shakeAmp > 0
+      ? (Math.cos(time * 13.1 + 0.8) * 0.6 + Math.sin(time * 19.9 + 2.7) * 0.4) * shakeAmp
+      : 0;
+  const shakeRoll = shakeAmp > 0 ? Math.sin(time * 8.7 + 0.3) * shakeAmount * 0.035 : 0;
+
   return {
-    x: evaluateTrack(kf.x, time, camera.x),
-    y: evaluateTrack(kf.y, time, camera.y),
+    x: evaluateTrack(kf.x, time, camera.x) + shakeX,
+    y: evaluateTrack(kf.y, time, camera.y) + shakeY,
     z: clamp(evaluateTrack(kf.z, time, camera.z), 2.5, 40),
     targetX: evaluateTrack(kf.targetX, time, camera.targetX),
     targetY: evaluateTrack(kf.targetY, time, camera.targetY),
+    targetZ: clamp(evaluateTrack(kf.targetZ, time, camera.targetZ ?? 0), -8, 8),
     fov: clamp(evaluateTrack(kf.fov, time, camera.fov), 18, 95),
+    roll: clamp(evaluateTrack(kf.roll, time, camera.roll ?? 0), -180, 180) + shakeRoll,
+    shake: shakeAmount,
   };
 }
 
@@ -253,9 +448,25 @@ export function countProjectKeyframes(project: Project): number {
   for (const track of Object.values(project.camera.keyframes)) {
     if (track) count += track.length;
   }
+  if (project.lighting?.keyframes) {
+    for (const track of Object.values(project.lighting.keyframes)) {
+      if (track) count += track.length;
+    }
+  }
   for (const layer of project.layers) {
     for (const track of Object.values(layer.keyframes)) {
       if (track) count += track.length;
+    }
+    if (layer.effectKeyframes) {
+      for (const track of Object.values(layer.effectKeyframes)) {
+        if (track) count += track.length;
+      }
+    }
+    if (layer.motionPath?.keyframes?.progress) {
+      count += layer.motionPath.keyframes.progress.length;
+    }
+    if (layer.type === 'stickman' && layer.content.poseKeyframes) {
+      count += layer.content.poseKeyframes.length;
     }
   }
   return count;
@@ -269,6 +480,30 @@ export function getLayerKeyframeTimes(layer: Layer): number[] {
     for (const kf of track) {
       times.push(kf.time);
     }
+  }
+  if (layer.effectKeyframes) {
+    for (const prop of Object.keys(layer.effectKeyframes) as EffectAnimatableProperty[]) {
+      const track = layer.effectKeyframes[prop];
+      if (!track) continue;
+      for (const kf of track) times.push(kf.time);
+    }
+  }
+  if (layer.motionPath?.keyframes?.progress) {
+    for (const kf of layer.motionPath.keyframes.progress) times.push(kf.time);
+  }
+  if (layer.type === 'stickman' && layer.content.poseKeyframes) {
+    for (const kf of layer.content.poseKeyframes) times.push(kf.time);
+  }
+  return times.sort((a, b) => a - b);
+}
+
+export function getLightingKeyframeTimes(lighting: LightingConfig | undefined): number[] {
+  const times: number[] = [];
+  if (!lighting?.keyframes) return times;
+  for (const prop of Object.keys(lighting.keyframes) as LightingAnimatableProperty[]) {
+    const track = lighting.keyframes[prop];
+    if (!track) continue;
+    for (const kf of track) times.push(kf.time);
   }
   return times.sort((a, b) => a - b);
 }

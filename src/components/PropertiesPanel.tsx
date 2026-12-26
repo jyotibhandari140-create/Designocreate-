@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
 import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
   Camera,
   Diamond,
+  Layers,
   RotateCcw,
+  Scissors,
+  Shuffle,
   Sliders,
+  Sparkles,
   Spline,
+  Sun,
   Trash2,
 } from 'lucide-react';
+import { BackgroundControls } from './BackgroundControls';
+import { CAMERA_MOTION_PRESETS } from '../engine/actions';
 import { evaluateCamera, evaluateLayer, findKeyframeAtTime } from '../engine/animation';
 import { EASING_OPTIONS, type BezierTuple } from '../engine/easing';
 import {
@@ -25,17 +29,35 @@ import {
   type CameraRig,
   type CompositionLayer,
   type EasingType,
+  type EffectAnimatableProperty,
   type ImageLayer,
   type Keyframe,
   type Layer,
   type LayerAnimatableProperty,
+  type LayerEffects,
+  type LayerMaskConfig,
+  type LayerMotionPath,
+  type LayerTransitionConfig,
+  type LightingAnimatableProperty,
+  type LightingConfig,
   type ShapeKind,
   type ShapeLayer,
   type TextLayer,
   type VideoEndBehavior,
   type VideoLayer,
+  type ProjectBackground,
+  type ProjectAsset,
 } from '../engine/types';
 import { moduleRegistry } from '../modules/registry';
+import { ActionsSection } from './ActionsSection';
+import { ColorAdjustmentPanel } from './ColorAdjustmentPanel';
+import { EffectsSection } from './EffectsSection';
+import { LightingPanel } from './LightingPanel';
+import { MaskPanel } from './MaskPanel';
+import { MotionPathSection } from './MotionPathSection';
+import { StickmanControls } from './StickmanControls';
+import { TextStyleSection } from './TextStyleSection';
+import { TransitionsPanel } from './TransitionsPanel';
 
 export interface SelectedKeyframeRef {
   target: 'layer' | 'camera';
@@ -51,18 +73,58 @@ interface PropertiesPanelProps {
   fps?: number;
   currentTime: number;
   selectedKeyframe: SelectedKeyframeRef | null;
-  defaultTab?: 'layer' | 'camera';
+  defaultTab?: 'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust';
+  lighting?: LightingConfig;
+  background?: ProjectBackground;
+  assets?: ProjectAsset[];
+  editingMotionPath?: boolean;
+  allLayers?: Layer[];
+  onChangeBackground?: (bg: ProjectBackground, commit?: boolean) => void;
+  onUploadBackgroundImage?: (file: File) => void;
+  onUpdateProjectMeta?: (patch: Partial<{ duration: number; fps: number; name: string }>) => void;
+  onSelectLayer?: (layerId: string) => void;
+  onUpdateTransition?: (layerId: string, patch: Partial<LayerTransitionConfig>) => void;
+  onUpdateMask?: (layerId: string, patch: Partial<LayerMaskConfig>) => void;
+  onPreviewTransition?: (phase: 'in' | 'out') => void;
   onUpdateLayerMeta: (layerId: string, patch: Partial<Pick<Layer, 'name' | 'inPoint' | 'outPoint'>>) => void;
   onSetLayerPropValue: (layerId: string, prop: LayerAnimatableProperty, value: number) => void;
   onToggleLayerKeyframe: (layerId: string, prop: LayerAnimatableProperty) => void;
   onUpdateLayerContent: (layerId: string, patch: Record<string, unknown>, commit?: boolean) => void;
+  onSetEffectValue?: (layerId: string, prop: EffectAnimatableProperty, value: number, commit?: boolean) => void;
+  onToggleEffectKeyframe?: (layerId: string, prop: EffectAnimatableProperty) => void;
+  onUpdateEffects?: (layerId: string, patch: Partial<LayerEffects>, commit?: boolean) => void;
+  onSetBlendMode?: (layerId: string, mode: NonNullable<Layer['blendMode']>) => void;
+  onUpdateMotionPath?: (layerId: string, patch: Partial<LayerMotionPath> | null, commit?: boolean) => void;
+  onToggleMotionPathProgressKf?: (layerId: string) => void;
+  onSetMotionPathProgress?: (layerId: string, value: number, commit?: boolean) => void;
+  onToggleEditMotionPath?: () => void;
+  onApplyAction?: (
+    layerId: string,
+    opts: {
+      actionId: string;
+      startMode: 'in' | 'playhead' | 'out';
+      duration: number;
+      intensity: number;
+      easing: EasingType;
+    },
+  ) => void;
+  onReverseLayerKeyframes?: (layerId: string) => void;
+  onCenterLayer?: (layerId: string) => void;
+  onClearLayerKeyframes?: (layerId: string) => void;
+  onUpdateLighting?: (patch: Partial<LightingConfig>, commit?: boolean) => void;
+  onSetLightingKfValue?: (prop: LightingAnimatableProperty, value: number, commit?: boolean) => void;
+  onToggleLightingKeyframe?: (prop: LightingAnimatableProperty) => void;
   onSetCameraPropValue: (prop: CameraAnimatableProperty, value: number) => void;
   onToggleCameraKeyframe: (prop: CameraAnimatableProperty) => void;
+  onApplyCameraPreset?: (presetId: string) => void;
   onResetCamera: () => void;
   onUpdateKeyframeEasing: (ref: SelectedKeyframeRef, easing: EasingType, bezier?: BezierTuple) => void;
   onDeleteKeyframe: (ref: SelectedKeyframeRef) => void;
   isEditingPath?: boolean;
   onEditPath?: () => void;
+  editingStickmanJoints?: boolean;
+  onToggleEditStickmanJoints?: () => void;
+  onSeekTo?: (time: number) => void;
   onExpandTextEditor?: () => void;
 }
 
@@ -170,20 +232,54 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   currentTime,
   selectedKeyframe,
   defaultTab = 'layer',
+  lighting,
+  background,
+  assets = [],
+  editingMotionPath = false,
+  onChangeBackground,
+  onUploadBackgroundImage,
+  onUpdateProjectMeta,
+  onSelectLayer,
   onUpdateLayerMeta,
   onSetLayerPropValue,
   onToggleLayerKeyframe,
   onUpdateLayerContent,
+  onSetEffectValue,
+  onToggleEffectKeyframe,
+  onUpdateEffects,
+  onSetBlendMode,
+  onUpdateMotionPath,
+  onToggleMotionPathProgressKf,
+  onSetMotionPathProgress,
+  onToggleEditMotionPath,
+  onApplyAction,
+  onReverseLayerKeyframes,
+  onCenterLayer,
+  onClearLayerKeyframes,
+  onUpdateLighting,
+  onSetLightingKfValue,
+  onToggleLightingKeyframe,
   onSetCameraPropValue,
   onToggleCameraKeyframe,
+  onApplyCameraPreset,
   onResetCamera,
   onUpdateKeyframeEasing,
   onDeleteKeyframe,
   isEditingPath = false,
   onEditPath,
+  editingStickmanJoints = false,
+  onToggleEditStickmanJoints,
+  onSeekTo,
   onExpandTextEditor,
+  allLayers = [],
+  onUpdateTransition,
+  onUpdateMask,
+  onPreviewTransition,
 }) => {
-  const [tab, setTab] = useState<'layer' | 'camera'>(defaultTab);
+  const [tab, setTab] = useState<
+    'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust'
+  >(defaultTab ?? 'layer');
+  const [fxSubTab, setFxSubTab] = useState<'effects' | 'color'>('effects');
   const shapes = moduleRegistry.getByKind('shape');
 
   const evaluatedLayer = layer ? evaluateLayer(layer, currentTime) : null;
@@ -205,40 +301,46 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
     <aside
       aria-label="Properties inspector"
       data-testid="properties-inspector"
-      className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+      className="h-full min-h-0 flex-1 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
     >
-      <div className="px-3 pt-3 pb-2 border-b border-[#23314C] shrink-0">
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#090D16] rounded-lg border border-[#23314C]">
-          <button
-            type="button"
-            onClick={() => setTab('layer')}
-            aria-pressed={tab === 'layer'}
-            className={`h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-              tab === 'layer'
-                ? 'bg-[#182338] text-[#23E2B8]'
-                : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            Layer
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('camera')}
-            aria-pressed={tab === 'camera'}
-            className={`h-8 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors ${
-              tab === 'camera'
-                ? 'bg-[#182338] text-[#23E2B8]'
-                : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-            }`}
-          >
-            <Camera className="w-3.5 h-3.5" />
-            Camera
-          </button>
+      <div className="px-2 pt-2 pb-1.5 border-b border-[#23314C] shrink-0">
+        <div className="grid grid-cols-3 sm:grid-cols-9 gap-0.5 p-0.5 bg-[#090D16] rounded-lg border border-[#23314C]">
+          {(
+            [
+              { id: 'layer', label: 'Layer', icon: Sliders },
+              { id: 'items', label: 'Items', icon: Layers },
+              { id: 'camera', label: 'Cam', icon: Camera },
+              { id: 'place', label: 'Place', icon: Sun },
+              { id: 'adjust', label: 'Adjust', icon: Sliders },
+              { id: 'light', label: 'Light', icon: Sun },
+              { id: 'fx', label: 'FX', icon: Sparkles },
+              { id: 'trans', label: 'Trans', icon: Shuffle },
+              { id: 'mask', label: 'Mask', icon: Scissors },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              data-testid={`prop-tab-${id}`}
+              onClick={() => setTab(id)}
+              aria-pressed={tab === id}
+              className={`h-7 rounded text-[10px] font-medium inline-flex items-center justify-center gap-0.5 transition-colors ${
+                tab === id
+                  ? 'bg-[#182338] text-[#23E2B8]'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+              }`}
+            >
+              <Icon className="w-2.5 h-2.5 shrink-0" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
+      <div
+        data-testid="properties-scroll-body"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3 py-3 pb-6 space-y-5"
+      >
         {/* Selected Keyframe Easing Editor */}
         {activeKf && selectedKeyframe && (
           <section className="rounded-lg bg-[#121A2B] border border-[#F59E22]/45 p-2.5 space-y-2">
@@ -281,7 +383,180 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </section>
         )}
 
-        {tab === 'camera' ? (
+        {tab === 'trans' ? (
+          <TransitionsPanel
+            layer={layer}
+            onUpdateTransition={(layerId, patch) => onUpdateTransition?.(layerId, patch)}
+            onPreviewTransition={onPreviewTransition}
+          />
+        ) : tab === 'mask' ? (
+          <MaskPanel
+            layer={layer}
+            allLayers={allLayers}
+            onUpdateMask={(layerId, patch) => onUpdateMask?.(layerId, patch)}
+          />
+        ) : tab === 'items' ? (
+          <div className="space-y-3">
+            <h2 className="text-xs font-semibold text-[#93A3BD]">Shot Items & Elements ({allLayers.length})</h2>
+            {allLayers.length === 0 ? (
+              <p className="text-xs text-[#64748B] py-6 text-center">No items in this shot yet.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {[...allLayers].reverse().map((l) => {
+                  const isSelected = l.id === layer?.id;
+                  return (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectLayer?.(l.id);
+                        setTab('layer');
+                      }}
+                      className={`w-full p-2 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors ${
+                        isSelected
+                          ? 'bg-[#182338] border-[#23E2B8]/70 text-[#EEF2F7]'
+                          : 'bg-[#121A2B] border-[#23314C] hover:border-[#23E2B8]/50 text-[#CBD5E1]'
+                      }`}
+                    >
+                      <span className="text-xs font-medium truncate">{l.name}</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#090D16] text-[#93A3BD] capitalize">
+                        {l.type}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : tab === 'place' ? (
+          <div className="space-y-4">
+            <h2 className="text-xs font-semibold text-[#93A3BD]">Environment & Place</h2>
+            <BackgroundControls
+              background={background ?? { type: 'gradient', colorA: '#0E1422', colorB: '#1E2B44', angle: 135 }}
+              assets={assets}
+              onChange={(bg, commit) => onChangeBackground?.(bg, commit)}
+              onUploadBackgroundImage={onUploadBackgroundImage}
+            />
+          </div>
+        ) : tab === 'adjust' ? (
+          <div className="space-y-4">
+            <h2 className="text-xs font-semibold text-[#93A3BD]">Adjust Shot Settings</h2>
+            <div className="space-y-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#93A3BD]">Shot Duration (seconds)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  step={0.5}
+                  value={duration}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val) && onUpdateProjectMeta) {
+                      onUpdateProjectMeta({ duration: Math.max(1, Math.min(60, val)) });
+                    }
+                  }}
+                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs font-mono text-[#EEF2F7]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] text-[#93A3BD]">Frame Rate (FPS)</span>
+                <select
+                  value={fps}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (onUpdateProjectMeta) {
+                      onUpdateProjectMeta({ fps: val });
+                    }
+                  }}
+                  className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7]"
+                >
+                  <option value={24}>24 fps (Cinematic)</option>
+                  <option value={30}>30 fps (Standard)</option>
+                  <option value={60}>60 fps (Smooth Motion)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        ) : tab === 'light' ? (
+          <LightingPanel
+            lighting={lighting}
+            currentTime={currentTime}
+            onUpdateLighting={(patch, commit) => onUpdateLighting?.(patch, commit)}
+            onSetLightingKfValue={(prop, value, commit) =>
+              onSetLightingKfValue?.(prop, value, commit)
+            }
+            onToggleLightingKeyframe={(prop) => onToggleLightingKeyframe?.(prop)}
+          />
+        ) : tab === 'fx' ? (
+          !layer || layer.type === 'audio' ? (
+            <div className="py-10 px-3 text-center space-y-2">
+              <p className="text-xs font-medium text-[#EEF2F7]">No visual layer selected</p>
+              <p className="text-[11px] text-[#93A3BD]">
+                Select a text, shape, image, video, or composition layer to apply real-time GPU visual effects and color grading.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div
+                role="tablist"
+                aria-label="FX and Color tools"
+                className="grid grid-cols-2 gap-1 p-1 bg-[#090D16] rounded-lg border border-[#23314C]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="fx-subtab-effects"
+                  aria-selected={fxSubTab === 'effects'}
+                  onClick={() => setFxSubTab('effects')}
+                  className={`h-7 rounded-md text-[11px] font-medium transition-colors ${
+                    fxSubTab === 'effects'
+                      ? 'bg-[#182338] text-[#23E2B8]'
+                      : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                  }`}
+                >
+                  Effects
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="fx-subtab-color"
+                  aria-selected={fxSubTab === 'color'}
+                  onClick={() => setFxSubTab('color')}
+                  className={`h-7 rounded-md text-[11px] font-medium transition-colors ${
+                    fxSubTab === 'color'
+                      ? 'bg-[#182338] text-[#23E2B8]'
+                      : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                  }`}
+                >
+                  Color
+                </button>
+              </div>
+              {fxSubTab === 'effects' ? (
+                <EffectsSection
+                  layer={layer}
+                  currentTime={currentTime}
+                  onSetEffectValue={(prop, value, commit) =>
+                    onSetEffectValue?.(layer.id, prop, value, commit)
+                  }
+                  onToggleEffectKeyframe={(prop) => onToggleEffectKeyframe?.(layer.id, prop)}
+                  onUpdateEffects={(patch, commit) => onUpdateEffects?.(layer.id, patch, commit)}
+                  onSetBlendMode={(bm) => onSetBlendMode?.(layer.id, bm)}
+                />
+              ) : (
+                <ColorAdjustmentPanel
+                  layer={layer}
+                  currentTime={currentTime}
+                  onSetEffectValue={(prop, value, commit) =>
+                    onSetEffectValue?.(layer.id, prop, value, commit)
+                  }
+                  onToggleEffectKeyframe={(prop) => onToggleEffectKeyframe?.(layer.id, prop)}
+                  onUpdateEffects={(patch, commit) => onUpdateEffects?.(layer.id, patch, commit)}
+                />
+              )}
+            </div>
+          )
+        ) : tab === 'camera' ? (
           <section className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold text-[#93A3BD]">2.5D Camera</h2>
@@ -295,6 +570,25 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 <span>Reset Camera</span>
               </button>
             </div>
+
+            {onApplyCameraPreset && (
+              <div className="space-y-1.5">
+                <span className="text-[11px] text-[#93A3BD]">Camera Motion Presets</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {CAMERA_MOTION_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`cam-preset-${preset.id}`}
+                      onClick={() => onApplyCameraPreset(preset.id)}
+                      className="h-7 px-1.5 rounded-md bg-[#121A2B] border border-[#23314C] hover:border-[#23E2B8]/70 hover:text-[#23E2B8] text-[10px] font-medium text-[#D6E0F0] transition-colors truncate"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <SliderRow
               label={CAMERA_PROPERTY_LABELS.x}
@@ -362,6 +656,19 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               onToggleKeyframe={() => onToggleCameraKeyframe('targetY')}
             />
             <SliderRow
+              label={CAMERA_PROPERTY_LABELS.targetZ}
+              value={evaluatedCam.targetZ}
+              min={-6}
+              max={6}
+              step={0.1}
+              unit=""
+              defaultValue={0}
+              hasKeyframes={Boolean(camera.keyframes.targetZ?.length)}
+              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetZ, currentTime))}
+              onChange={(v) => onSetCameraPropValue('targetZ', v)}
+              onToggleKeyframe={() => onToggleCameraKeyframe('targetZ')}
+            />
+            <SliderRow
               label={CAMERA_PROPERTY_LABELS.fov}
               value={evaluatedCam.fov}
               min={22}
@@ -373,6 +680,32 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.fov, currentTime))}
               onChange={(v) => onSetCameraPropValue('fov', v)}
               onToggleKeyframe={() => onToggleCameraKeyframe('fov')}
+            />
+            <SliderRow
+              label={CAMERA_PROPERTY_LABELS.roll}
+              value={evaluatedCam.roll}
+              min={-45}
+              max={45}
+              step={0.5}
+              unit="°"
+              defaultValue={0}
+              hasKeyframes={Boolean(camera.keyframes.roll?.length)}
+              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.roll, currentTime))}
+              onChange={(v) => onSetCameraPropValue('roll', v)}
+              onToggleKeyframe={() => onToggleCameraKeyframe('roll')}
+            />
+            <SliderRow
+              label={CAMERA_PROPERTY_LABELS.shake}
+              value={evaluatedCam.shake}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              defaultValue={0}
+              hasKeyframes={Boolean(camera.keyframes.shake?.length)}
+              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.shake, currentTime))}
+              onChange={(v) => onSetCameraPropValue('shake', v)}
+              onToggleKeyframe={() => onToggleCameraKeyframe('shake')}
             />
 
             <p className="text-[11px] text-[#93A3BD] leading-relaxed pt-2 border-t border-[#23314C]">
@@ -600,6 +933,54 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 onChange={(patch, commit) => onUpdateLayerContent(layer.id, patch, commit)}
               />
             )}
+            {layer.type === 'stickman' && (
+              <StickmanControls
+                layer={layer}
+                currentTime={currentTime}
+                duration={duration}
+                isEditingJoints={editingStickmanJoints}
+                onToggleEditJoints={() => onToggleEditStickmanJoints?.()}
+                onSeekTo={onSeekTo}
+                onChange={(patch, commit) => onUpdateLayerContent(layer.id, patch, commit)}
+              />
+            )}
+
+            {/* Motion Path & Animation Actions (visual layers) */}
+            {layer.type !== 'audio' && (
+              <>
+                {onUpdateMotionPath && (
+                  <section className="pt-3 border-t border-[#23314C]">
+                    <MotionPathSection
+                      layer={layer}
+                      currentTime={currentTime}
+                      projectDuration={duration}
+                      editingMotionPath={editingMotionPath}
+                      onUpdateMotionPath={(patch, commit) =>
+                        onUpdateMotionPath(layer.id, patch, commit)
+                      }
+                      onToggleProgressKeyframe={() => onToggleMotionPathProgressKf?.(layer.id)}
+                      onSetProgressValue={(v, commit) =>
+                        onSetMotionPathProgress?.(layer.id, v, commit)
+                      }
+                      onToggleEditOnStage={() => onToggleEditMotionPath?.()}
+                    />
+                  </section>
+                )}
+
+                {onApplyAction && (
+                  <section className="pt-3 border-t border-[#23314C]">
+                    <ActionsSection
+                      layer={layer}
+                      currentTime={currentTime}
+                      onApplyAction={(opts) => onApplyAction(layer.id, opts)}
+                      onReverseKeyframes={() => onReverseLayerKeyframes?.(layer.id)}
+                      onCenterLayer={() => onCenterLayer?.(layer.id)}
+                      onClearLayerKeyframes={() => onClearLayerKeyframes?.(layer.id)}
+                    />
+                  </section>
+                )}
+              </>
+            )}
           </>
         )}
       </div>
@@ -610,13 +991,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
 const TextContentControls: React.FC<{
   layer: TextLayer;
   onExpandEditor?: () => void;
-  onChange: (patch: Record<string, unknown>) => void;
+  onChange: (patch: Record<string, unknown>, commit?: boolean) => void;
 }> = ({ layer, onExpandEditor, onChange }) => {
   const c = layer.content;
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold text-[#93A3BD]">Text Content</h2>
+        <h2 className="text-xs font-semibold text-[#93A3BD]">Text & Typography</h2>
         {onExpandEditor && (
           <button
             type="button"
@@ -635,96 +1016,14 @@ const TextContentControls: React.FC<{
           value={c.text}
           disabled={layer.locked}
           onFocus={() => onExpandEditor?.()}
-          onChange={(e) => onChange({ text: e.target.value })}
+          onChange={(e) => onChange({ text: e.target.value }, true)}
           className="w-full p-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8] resize-none"
         />
       </label>
-      <div className="grid grid-cols-2 gap-2">
-        <label className="space-y-1 block">
-          <span className="text-[11px] text-[#93A3BD]">Size</span>
-          <input
-            type="number"
-            min={24}
-            max={200}
-            value={c.fontSize}
-            onChange={(e) => onChange({ fontSize: Number(e.target.value) || 64 })}
-            className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] font-mono text-xs tabular-nums text-[#EEF2F7]"
-          />
-        </label>
-        <label className="space-y-1 block">
-          <span className="text-[11px] text-[#93A3BD]">Weight</span>
-          <select
-            value={c.fontWeight}
-            onChange={(e) => onChange({ fontWeight: e.target.value })}
-            className="w-full h-8 px-2 rounded-md bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7]"
-          >
-            <option value="500">Medium</option>
-            <option value="600">SemiBold</option>
-            <option value="700">Bold</option>
-          </select>
-        </label>
-      </div>
-      <div className="flex items-center gap-2">
-        <label className="flex-1 flex items-center gap-2 px-2 py-1.5 rounded-md bg-[#090D16] border border-[#23314C] text-[11px] text-[#CBD5E1]">
-          <input
-            type="color"
-            value={c.color}
-            onChange={(e) => onChange({ color: e.target.value })}
-            className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
-          />
-          <span>Text</span>
-        </label>
-        <label className="flex-1 flex items-center gap-2 px-2 py-1.5 rounded-md bg-[#090D16] border border-[#23314C] text-[11px] text-[#CBD5E1]">
-          <input
-            type="color"
-            value={c.backgroundColor || '#09132B'}
-            onChange={(e) => onChange({ backgroundColor: e.target.value })}
-            className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
-          />
-          <span>Backing</span>
-        </label>
-        {c.backgroundColor && (
-          <button
-            type="button"
-            onClick={() => onChange({ backgroundColor: '' })}
-            className="h-8 px-2 rounded-md bg-[#121A2B] border border-[#23314C] text-[11px] text-[#93A3BD] hover:text-[#EEF2F7]"
-          >
-            Clear
-          </button>
-        )}
-      </div>
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1 p-1 bg-[#090D16] border border-[#23314C] rounded-md">
-          {([
-            ['left', AlignLeft],
-            ['center', AlignCenter],
-            ['right', AlignRight],
-          ] as const).map(([align, Icon]) => (
-            <button
-              key={align}
-              type="button"
-              onClick={() => onChange({ align })}
-              aria-label={`Align ${align}`}
-              className={`h-7 w-7 rounded inline-flex items-center justify-center ${
-                c.align === align
-                  ? 'bg-[#182338] text-[#23E2B8]'
-                  : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-            </button>
-          ))}
-        </div>
-        <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
-          <input
-            type="checkbox"
-            checked={c.shadow}
-            onChange={(e) => onChange({ shadow: e.target.checked })}
-            className="accent-[#23E2B8]"
-          />
-          <span>Shadow</span>
-        </label>
-      </div>
+      <TextStyleSection
+        content={c}
+        onChange={(patch, commit) => onChange(patch as Record<string, unknown>, commit)}
+      />
     </section>
   );
 };
@@ -881,6 +1180,22 @@ const ImageContentControls: React.FC<{
   return (
     <section className="space-y-3">
       <h2 className="text-xs font-semibold text-[#93A3BD]">Image Frame</h2>
+      {c.originalSrc && c.originalSrc !== c.src && (
+        <div className="rounded-lg border border-[#F59E22]/35 bg-[#F59E22]/10 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#FDE68A]">Photo Pose Modified</span>
+            <span className="text-[9px] font-mono uppercase text-[#F59E22]">2D Warp</span>
+          </div>
+          <button
+            type="button"
+            data-testid="image-reset-original-pose-btn"
+            onClick={() => onChange({ src: c.originalSrc, poseWarp: undefined })}
+            className="w-full h-7 rounded-md border border-[#F59E22]/50 bg-[#0B101C] hover:bg-[#182338] text-[#FDE68A] text-[11px] font-semibold transition-colors"
+          >
+            Reset to Original Photo
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-1 p-1 bg-[#090D16] rounded-lg border border-[#23314C]">
         {(['contain', 'cover'] as const).map((fit) => (
           <button

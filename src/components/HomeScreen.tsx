@@ -4,18 +4,18 @@ import {
   ChevronDown,
   Copy,
   FolderOpen,
+  Globe,
   Keyboard,
   MoreVertical,
   Pencil,
   Plus,
   Search,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
   WifiOff,
   X,
-  ShieldCheck,
-  Globe,
 } from 'lucide-react';
 import {
   filterAndSortProjects,
@@ -140,7 +140,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </div>
 
       {/* Header */}
-      <header className="relative z-10 shrink-0 h-16 px-5 md:px-10 max-w-6xl w-full mx-auto flex items-center justify-between">
+      <header className="relative z-30 shrink-0 h-16 px-5 md:px-10 max-w-6xl w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <BrandMark size={30} />
           <span className="font-display font-semibold text-base tracking-tight text-[#EEF2F7]">
@@ -168,32 +168,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <span className="hidden sm:inline">Shortcuts</span>
             </button>
           )}
-
-          {onOpenUpdates && (
-            <button
-              type="button"
-              onClick={onOpenUpdates}
-              aria-label="Software updates and version"
-              title="Software Updates & Version v1.0.0"
-              className="h-9 px-3 rounded-lg bg-[#11192A]/90 hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] hover:text-[#23E2B8] inline-flex items-center gap-1.5 transition-colors"
-            >
-              <ShieldCheck className="w-4 h-4 text-[#23E2B8]" />
-              <span className="hidden sm:inline font-mono text-xs">v1.0.0</span>
-            </button>
-          )}
-
-          {onOpenWebsite && (
-            <button
-              type="button"
-              onClick={onOpenWebsite}
-              aria-label="Official Download Website"
-              title="Official Download Website"
-              className="h-9 px-3 rounded-lg bg-[#11192A]/90 hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] hover:text-[#38BDF8] inline-flex items-center gap-1.5 transition-colors"
-            >
-              <Globe className="w-4 h-4 text-[#38BDF8]" />
-              <span className="hidden sm:inline">Website</span>
-            </button>
-          )}
           {showTabletKeyboardSetting && onChangeTabletKeyboardPreference && (
             <TabletKeyboardPopover
               tabletPreference={tabletKeyboardPreference}
@@ -218,6 +192,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             onChange={handleImportChange}
             className="hidden"
           />
+          {onOpenWebsite && (
+            <button
+              type="button"
+              data-testid="home-website-btn"
+              onClick={onOpenWebsite}
+              aria-label="Open downloads website"
+              title="Downloads & Releases"
+              className="h-9 px-3 rounded-lg bg-[#11192A]/90 hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#CBD5E1] hover:text-[#23E2B8] inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Globe className="w-3.5 h-3.5 text-[#23E2B8]" />
+              <span className="hidden sm:inline">Downloads</span>
+            </button>
+          )}
+          {onOpenUpdates && (
+            <button
+              type="button"
+              data-testid="home-updates-btn"
+              onClick={onOpenUpdates}
+              aria-label="Software updates and version"
+              title="Software Updates v1.0.0"
+              className="h-9 px-2.5 rounded-lg bg-[#11192A]/90 hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] hover:text-[#23E2B8] inline-flex items-center gap-1.5 transition-colors"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-[#23E2B8]" />
+              <span className="hidden md:inline font-mono text-[11px]">v1.0.0</span>
+            </button>
+          )}
           {!isInstalled && isInstallable && (
             <button
               type="button"

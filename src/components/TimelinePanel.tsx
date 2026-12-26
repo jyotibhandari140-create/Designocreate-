@@ -9,6 +9,7 @@ import {
   Magnet,
   Minus,
   Music,
+  PersonStanding,
   Plus,
   Scissors,
   Trash2,
@@ -19,8 +20,11 @@ import { EASING_OPTIONS, type BezierTuple } from '../engine/easing';
 import {
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
+  clientXToTimelineTime,
   computeClipDragPatch,
   computeFitPxPerSec,
+  computeKeyframeDragTime,
+  computeScrubAutoScrollDelta,
   formatDurationCompact,
   formatRulerTick,
   formatTimecode,
@@ -104,6 +108,7 @@ interface TimelinePanelProps {
 }
 
 interface ActiveClipDrag {
+  pointerId: number;
   layerId: string;
   baseLayer: Layer;
   handle: 'left' | 'right' | 'move';
@@ -188,8 +193,9 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const graphRef = useRef<GraphEditorHandle>(null);
-    const scrubbingRef = useRef(false);
+    const scrubStateRef = useRef<{ pointerId: number } | null>(null);
     const clipDragRef = useRef<ActiveClipDrag | null>(null);
+    const windowDragCleanupRef = useRef<(() => void) | null>(null);
     const panDragRef = useRef<{
       startX: number;
       startY: number;
@@ -199,8 +205,10 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
     const touchHoldTimerRef = useRef<number>(0);
     const touchHoldOriginRef = useRef<{ x: number; y: number } | null>(null);
     const dragKfRef = useRef<{
+      pointerId: number;
       ref: SelectedKeyframeRef;
       startX: number;
+      startScrollLeft: number;
       originTime: number;
       latestTime: number;
     } | null>(null);
@@ -257,9 +265,33 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       return { major, minor };
     }, [project.duration, extraHeadroomSec, tickSpec]);
 
+    const latestDragStateRef = useRef({
+      pxPerSec,
+      duration: project.duration,
+      fps,
+      snapEnabled,
+      labelColW,
+      currentTime,
+      onSeek,
+      onUpdateClipRange,
+      onMoveKeyframe,
+    });
+    latestDragStateRef.current = {
+      pxPerSec,
+      duration: project.duration,
+      fps,
+      snapEnabled,
+      labelColW,
+      currentTime,
+      onSeek,
+      onUpdateClipRange,
+      onMoveKeyframe,
+    };
+
     useEffect(() => {
       return () => {
         window.clearTimeout(touchHoldTimerRef.current);
+        windowDragCleanupRef.current?.();
       };
     }, []);
 
@@ -269,43 +301,118 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       touchHoldOriginRef.current = null;
     };
 
+    const registerWindowPointerListeners = (
+      pointerId: number,
+      onMove: (ev: PointerEvent) => void,
+      onEnd: (ev: PointerEvent) => void,
+      captureEl?: HTMLElement | null,
+    ) => {
+      windowDragCleanupRef.current?.();
+
+      const handleMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (ev.pointerType === 'touch' && ev.cancelable) {
+          ev.preventDefault();
+        }
+        onMove(ev);
+      };
+
+      const finish = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        cleanup();
+        onEnd(ev);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        if (captureEl) {
+          try {
+            if (captureEl.hasPointerCapture(pointerId)) {
+              captureEl.releasePointerCapture(pointerId);
+            }
+          } catch {
+            // ignore if capture already released
+          }
+        }
+        if (windowDragCleanupRef.current === cleanup) {
+          windowDragCleanupRef.current = null;
+        }
+      };
+
+      window.addEventListener('pointermove', handleMove, { passive: false });
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+      windowDragCleanupRef.current = cleanup;
+    };
+
     const clientXToTime = (clientX: number, trackEl: HTMLElement): number => {
       const rect = trackEl.getBoundingClientRect();
       const x = clientX - rect.left;
-      const raw = Math.max(0, Math.min(project.duration, x / pxPerSec));
+      const raw = Math.max(0, Math.min(project.duration, x / Math.max(0.5, pxPerSec)));
       return snapTimeToFrame(raw, fps, snapEnabled);
     };
 
     const scrollerClientXToTimelineTime = (clientX: number): number => {
       const scroller = scrollRef.current;
-      if (!scroller) return snapTimeToFrame(currentTime, fps, snapEnabled);
+      const state = latestDragStateRef.current;
+      if (!scroller) return snapTimeToFrame(state.currentTime, state.fps, state.snapEnabled);
       const rect = scroller.getBoundingClientRect();
-      const trackOffsetX = clientX - rect.left + scroller.scrollLeft - labelColW;
-      const raw = Math.max(0, trackOffsetX / Math.max(1, pxPerSec));
-      return snapTimeToFrame(raw, fps, snapEnabled);
+      return clientXToTimelineTime({
+        clientX,
+        scrollerLeft: rect.left,
+        scrollLeft: scroller.scrollLeft,
+        labelColWidth: state.labelColW,
+        pxPerSec: state.pxPerSec,
+        duration: state.duration,
+        fps: state.fps,
+        snap: state.snapEnabled,
+      });
     };
 
-    const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const applyEdgeAutoScroll = (clientX: number) => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      const delta = computeScrubAutoScrollDelta({
+        clientX,
+        scrollerLeft: rect.left,
+        scrollerRight: rect.right,
+        labelColWidth: latestDragStateRef.current.labelColW,
+        scrollLeft: scroller.scrollLeft,
+      });
+      if (delta !== 0) {
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft + delta);
+      }
+    };
+
+    const handleRulerPointerDown = (e: React.PointerEvent<HTMLElement>) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
-      scrubbingRef.current = true;
+      e.stopPropagation();
+      cancelTouchHold();
+      const pointerId = e.pointerId;
+      const targetEl = e.currentTarget;
+      scrubStateRef.current = { pointerId };
       try {
-        e.currentTarget.setPointerCapture(e.pointerId);
+        targetEl.setPointerCapture(pointerId);
       } catch {
-        // ignore if pointer is no longer active
+        // ignore if pointer capture is unavailable
       }
-      onSeek(clientXToTime(e.clientX, e.currentTarget));
-    };
+      latestDragStateRef.current.onSeek(scrollerClientXToTimelineTime(e.clientX));
 
-    const handleRulerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!scrubbingRef.current) return;
-      onSeek(clientXToTime(e.clientX, e.currentTarget));
-    };
-
-    const handleRulerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-      scrubbingRef.current = false;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
+      registerWindowPointerListeners(
+        pointerId,
+        (ev) => {
+          if (!scrubStateRef.current || scrubStateRef.current.pointerId !== ev.pointerId) return;
+          applyEdgeAutoScroll(ev.clientX);
+          latestDragStateRef.current.onSeek(scrollerClientXToTimelineTime(ev.clientX));
+        },
+        () => {
+          scrubStateRef.current = null;
+        },
+        targetEl,
+      );
     };
 
     const handleFit = () => {
@@ -419,7 +526,14 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
 
       if (e.pointerType === 'touch') {
         const target = e.target as HTMLElement;
-        if (target.closest('[data-clip-bar="true"]') || target.closest('button')) return;
+        if (
+          target.closest('[data-clip-bar="true"]') ||
+          target.closest('[data-timeline-ruler="true"]') ||
+          target.closest('[data-playhead-handle="true"]') ||
+          target.closest('button')
+        ) {
+          return;
+        }
         touchHoldOriginRef.current = { x: e.clientX, y: e.clientY };
         window.clearTimeout(touchHoldTimerRef.current);
         touchHoldTimerRef.current = window.setTimeout(() => {
@@ -469,18 +583,22 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       // Only primary left mouse button (or touch/pen) initiates clip dragging
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
+      e.stopPropagation();
+
       if (e.pointerType === 'touch' && handle === 'move') {
         touchHoldOriginRef.current = { x: e.clientX, y: e.clientY };
         window.clearTimeout(touchHoldTimerRef.current);
         touchHoldTimerRef.current = window.setTimeout(() => {
           clipDragRef.current = null;
+          windowDragCleanupRef.current?.();
           setDragTooltip(null);
           openClipMenu(e.clientX, e.clientY, layer);
           cancelTouchHold();
         }, 480);
+      } else {
+        cancelTouchHold();
       }
 
-      e.stopPropagation();
       const multi = e.shiftKey || e.metaKey || e.ctrlKey;
       if (multi && handle === 'move') {
         onSelectLayer(layer.id, true);
@@ -493,6 +611,8 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       if (layer.locked) return;
       const scroller = scrollRef.current;
       const startScrollLeft = scroller?.scrollLeft ?? 0;
+      const pointerId = e.pointerId;
+      const captureEl = e.currentTarget;
 
       const initialPatch: ClipDragPatch = {
         inPoint: layer.inPoint,
@@ -500,11 +620,12 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       };
 
       clipDragRef.current = {
+        pointerId,
         layerId: layer.id,
         baseLayer: structuredClone(layer),
         handle,
         pointerType: e.pointerType,
-        touchDragActivated: e.pointerType !== 'touch',
+        touchDragActivated: e.pointerType !== 'touch' || handle !== 'move',
         startClientX: e.clientX,
         startClientY: e.clientY,
         startScrollLeft,
@@ -514,9 +635,9 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       };
 
       try {
-        e.currentTarget.setPointerCapture(e.pointerId);
+        captureEl.setPointerCapture(pointerId);
       } catch {
-        // ignore if pointer is no longer active
+        // ignore if pointer capture is unavailable
       }
 
       if (e.pointerType !== 'touch') {
@@ -531,86 +652,89 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
           screenY: e.clientY,
         });
       }
-    };
 
-    const moveClipDrag = (e: React.PointerEvent<HTMLElement>) => {
-      if (touchHoldOriginRef.current) {
-        const dist = Math.hypot(
-          e.clientX - touchHoldOriginRef.current.x,
-          e.clientY - touchHoldOriginRef.current.y,
-        );
-        if (dist > 8) cancelTouchHold();
-      }
+      registerWindowPointerListeners(
+        pointerId,
+        (ev) => {
+          if (touchHoldOriginRef.current) {
+            const dist = Math.hypot(
+              ev.clientX - touchHoldOriginRef.current.x,
+              ev.clientY - touchHoldOriginRef.current.y,
+            );
+            if (dist > 6) cancelTouchHold();
+          }
 
-      const drag = clipDragRef.current;
-      if (!drag) return;
-      if (!drag.touchDragActivated) {
-        if (!exceedsTouchThreshold(drag.startClientX, drag.startClientY, e.clientX, e.clientY, 6)) {
-          return;
-        }
-        drag.touchDragActivated = true;
-      }
-      e.stopPropagation();
+          const drag = clipDragRef.current;
+          if (!drag || drag.pointerId !== ev.pointerId) return;
+          if (!drag.touchDragActivated) {
+            if (
+              !exceedsTouchThreshold(
+                drag.startClientX,
+                drag.startClientY,
+                ev.clientX,
+                ev.clientY,
+                6,
+              )
+            ) {
+              return;
+            }
+            drag.touchDragActivated = true;
+            cancelTouchHold();
+          }
 
-      const scroller = scrollRef.current;
-      if (scroller) {
-        const rect = scroller.getBoundingClientRect();
-        if (e.clientX > rect.right - 28) {
-          scroller.scrollLeft += Math.min(28, (e.clientX - (rect.right - 28)) * 0.7);
-        } else if (e.clientX < rect.left + labelColW + 24 && scroller.scrollLeft > 0) {
-          scroller.scrollLeft = Math.max(0, scroller.scrollLeft - 18);
-        }
-      }
+          applyEdgeAutoScroll(ev.clientX);
 
-      const scrollDelta = (scroller?.scrollLeft ?? 0) - drag.startScrollLeft;
-      const dx = e.clientX - drag.startClientX + scrollDelta;
-      const deltaSeconds = dx / Math.max(0.5, pxPerSec);
+          const liveScroller = scrollRef.current;
+          const scrollDelta = (liveScroller?.scrollLeft ?? 0) - drag.startScrollLeft;
+          const dx = ev.clientX - drag.startClientX + scrollDelta;
+          const state = latestDragStateRef.current;
+          const deltaSeconds = dx / Math.max(0.5, state.pxPerSec);
 
-      const snapTargets = [0, currentTime, drag.baseDuration];
-      const snapThresholdSec = snapEnabled ? Math.min(0.25, 8 / Math.max(1, pxPerSec)) : 0;
+          const snapTargets = [0, state.currentTime, drag.baseDuration];
+          const snapThresholdSec = state.snapEnabled
+            ? Math.min(0.25, 8 / Math.max(1, state.pxPerSec))
+            : 0;
 
-      const patch = computeClipDragPatch(drag.baseLayer, drag.handle, deltaSeconds, {
-        fps,
-        snap: snapEnabled,
-        compositionDuration: drag.baseDuration,
-        snapTargets,
-        snapThresholdSec,
-      });
+          const patch = computeClipDragPatch(drag.baseLayer, drag.handle, deltaSeconds, {
+            fps: state.fps,
+            snap: state.snapEnabled,
+            compositionDuration: drag.baseDuration,
+            snapTargets,
+            snapThresholdSec,
+          });
 
-      drag.latestPatch = patch;
-      drag.changed =
-        Math.abs(patch.inPoint - drag.baseLayer.inPoint) > 0.001 ||
-        Math.abs(patch.outPoint - drag.baseLayer.outPoint) > 0.001;
+          drag.latestPatch = patch;
+          drag.changed =
+            Math.abs(patch.inPoint - drag.baseLayer.inPoint) > 0.001 ||
+            Math.abs(patch.outPoint - drag.baseLayer.outPoint) > 0.001;
 
-      onUpdateClipRange(drag.layerId, patch, false);
+          state.onUpdateClipRange(drag.layerId, patch, false);
 
-      setDragTooltip({
-        layerName: drag.baseLayer.name,
-        duration: Math.max(0, patch.outPoint - patch.inPoint),
-        inPoint: patch.inPoint,
-        outPoint: patch.outPoint,
-        badge:
-          drag.baseLayer.type === 'video'
-            ? drag.baseLayer.content.endBehavior.toUpperCase()
-            : undefined,
-        screenX: e.clientX,
-        screenY: e.clientY,
-      });
-    };
-
-    const endClipDrag = (e: React.PointerEvent<HTMLElement>) => {
-      cancelTouchHold();
-      const drag = clipDragRef.current;
-      if (!drag) return;
-      e.stopPropagation();
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      if (drag.changed) {
-        onUpdateClipRange(drag.layerId, drag.latestPatch, true);
-      }
-      clipDragRef.current = null;
-      setDragTooltip(null);
+          setDragTooltip({
+            layerName: drag.baseLayer.name,
+            duration: Math.max(0, patch.outPoint - patch.inPoint),
+            inPoint: patch.inPoint,
+            outPoint: patch.outPoint,
+            badge:
+              drag.baseLayer.type === 'video'
+                ? drag.baseLayer.content.endBehavior.toUpperCase()
+                : undefined,
+            screenX: ev.clientX,
+            screenY: ev.clientY,
+          });
+        },
+        () => {
+          cancelTouchHold();
+          const drag = clipDragRef.current;
+          if (!drag) return;
+          if (drag.changed) {
+            latestDragStateRef.current.onUpdateClipRange(drag.layerId, drag.latestPatch, true);
+          }
+          clipDragRef.current = null;
+          setDragTooltip(null);
+        },
+        captureEl,
+      );
     };
 
     const handleKfPointerDown = (
@@ -620,42 +744,61 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
     ) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.stopPropagation();
+      cancelTouchHold();
       onSelectKeyframe(kfRef);
       if (kfRef.layerId) onSelectLayer(kfRef.layerId, false);
       onSeek(time);
+
+      const pointerId = e.pointerId;
+      const captureEl = e.currentTarget;
+      const startScrollLeft = scrollRef.current?.scrollLeft ?? 0;
+
       dragKfRef.current = {
+        pointerId,
         ref: kfRef,
         startX: e.clientX,
+        startScrollLeft,
         originTime: time,
         latestTime: time,
       };
       try {
-        e.currentTarget.setPointerCapture(e.pointerId);
+        captureEl.setPointerCapture(pointerId);
       } catch {
-        // ignore if pointer is no longer active
+        // ignore if pointer capture is unavailable
       }
-    };
 
-    const handleKfPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-      const drag = dragKfRef.current;
-      if (!drag) return;
-      const dx = e.clientX - drag.startX;
-      const rawTime = Math.max(0, Math.min(project.duration, drag.originTime + dx / pxPerSec));
-      const newTime = snapTimeToFrame(rawTime, fps, snapEnabled);
-      drag.latestTime = newTime;
-      onMoveKeyframe(drag.ref, newTime, false);
-    };
-
-    const handleKfPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-      const drag = dragKfRef.current;
-      if (!drag) return;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      if (Math.abs(drag.latestTime - drag.originTime) > 0.005) {
-        onMoveKeyframe(drag.ref, drag.latestTime, true);
-      }
-      dragKfRef.current = null;
+      registerWindowPointerListeners(
+        pointerId,
+        (ev) => {
+          const drag = dragKfRef.current;
+          if (!drag || drag.pointerId !== ev.pointerId) return;
+          applyEdgeAutoScroll(ev.clientX);
+          const state = latestDragStateRef.current;
+          const currentScrollLeft = scrollRef.current?.scrollLeft ?? 0;
+          const newTime = computeKeyframeDragTime({
+            startClientX: drag.startX,
+            currentClientX: ev.clientX,
+            startScrollLeft: drag.startScrollLeft,
+            currentScrollLeft,
+            originTime: drag.originTime,
+            pxPerSec: state.pxPerSec,
+            duration: state.duration,
+            fps: state.fps,
+            snap: state.snapEnabled,
+          });
+          drag.latestTime = newTime;
+          state.onMoveKeyframe(drag.ref, newTime, false);
+        },
+        () => {
+          const drag = dragKfRef.current;
+          if (!drag) return;
+          if (Math.abs(drag.latestTime - drag.originTime) > 0.005) {
+            latestDragStateRef.current.onMoveKeyframe(drag.ref, drag.latestTime, true);
+          }
+          dragKfRef.current = null;
+        },
+        captureEl,
+      );
     };
 
     const handleContextMenuSelection = (
@@ -933,7 +1076,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
           >
             <div style={{ width: `${labelColW + trackWidth}px` }} className="min-w-full min-h-full relative flex flex-col">
               {/* Ruler Row */}
-              <div className="sticky top-0 z-20 flex h-7 shrink-0 bg-[#090D16] border-b border-[#23314C]">
+              <div className="sticky top-0 z-20 flex h-8 sm:h-7 shrink-0 bg-[#090D16] border-b border-[#23314C]">
                 <div
                   style={{ width: `${labelColW}px` }}
                   className="sticky left-0 z-30 shrink-0 bg-[#090D16] border-r border-[#23314C] px-2 flex items-center text-[10px] font-mono tabular-nums text-[#93A3BD] whitespace-nowrap truncate"
@@ -944,11 +1087,10 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                 </div>
                 <div
                   style={{ width: `${trackWidth}px` }}
-                  className="relative shrink-0 cursor-ew-resize"
+                  data-testid="timeline-ruler"
+                  data-timeline-ruler="true"
+                  className="relative shrink-0 cursor-ew-resize touch-none select-none [-webkit-touch-callout:none]"
                   onPointerDown={handleRulerPointerDown}
-                  onPointerMove={handleRulerPointerMove}
-                  onPointerUp={handleRulerPointerUp}
-                  onPointerCancel={handleRulerPointerUp}
                 >
                   {rulerTicks.minor.map((tick) => (
                     <div
@@ -1022,10 +1164,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                                 kf.time,
                               )
                             }
-                            onPointerMove={handleKfPointerMove}
-                            onPointerUp={handleKfPointerUp}
-                            onPointerCancel={handleKfPointerUp}
-                            className={`absolute -translate-x-1/2 w-3.5 h-3.5 rotate-45 rounded-[2px] border transition-transform hover:scale-125 ${
+                            className={`absolute -translate-x-1/2 w-3.5 h-3.5 rotate-45 rounded-[2px] border touch-none select-none [-webkit-touch-callout:none] after:content-[''] after:absolute after:-inset-2.5 transition-transform hover:scale-125 ${
                               isActive
                                 ? 'bg-[#FFFFFF] border-[#F59E22] scale-125 z-20'
                                 : 'bg-[#23E2B8] border-[#090D16] z-10'
@@ -1091,6 +1230,8 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                         <Music className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
                       ) : layer.type === 'composition' ? (
                         <Layers className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                      ) : layer.type === 'stickman' ? (
+                        <PersonStanding className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
                       ) : (
                         <ImageIcon className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
                       )}
@@ -1130,9 +1271,6 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                           width: `${clipPx}px`,
                         }}
                         onPointerDown={(e) => beginClipDrag(e, layer, 'move')}
-                        onPointerMove={moveClipDrag}
-                        onPointerUp={endClipDrag}
-                        onPointerCancel={endClipDrag}
                         onClick={(e) => e.stopPropagation()}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -1140,7 +1278,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                           openClipMenu(e.clientX, e.clientY, layer);
                         }}
                         title={`${layer.name} · ${formatDurationCompact(clipDuration)} (${formatTimecode(layer.inPoint, fps)} – ${formatTimecode(layer.outPoint, fps)})`}
-                        className={`group absolute ${clipBandClass} z-[5] rounded-[4px] border overflow-hidden flex items-center touch-none ${
+                        className={`group absolute ${clipBandClass} z-[5] rounded-[4px] border overflow-hidden flex items-center touch-none select-none [-webkit-touch-callout:none] ${
                           layer.locked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
                         } ${
                           layer.type === 'video'
@@ -1207,10 +1345,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                           disabled={layer.locked}
                           onClick={(e) => e.stopPropagation()}
                           onPointerDown={(e) => beginClipDrag(e, layer, 'left')}
-                          onPointerMove={moveClipDrag}
-                          onPointerUp={endClipDrag}
-                          onPointerCancel={endClipDrag}
-                          className={`absolute left-0 top-0 bottom-0 w-3 z-[8] flex items-center justify-center touch-none cursor-ew-resize transition-colors ${
+                          className={`absolute left-0 top-0 bottom-0 w-4 sm:w-3 z-[8] flex items-center justify-center touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize transition-colors ${
                             isSelected
                               ? 'bg-[#23E2B8]/40 hover:bg-[#23E2B8]/75'
                               : 'bg-white/0 group-hover:bg-white/15 hover:bg-[#23E2B8]/65'
@@ -1227,10 +1362,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                           disabled={layer.locked}
                           onClick={(e) => e.stopPropagation()}
                           onPointerDown={(e) => beginClipDrag(e, layer, 'right')}
-                          onPointerMove={moveClipDrag}
-                          onPointerUp={endClipDrag}
-                          onPointerCancel={endClipDrag}
-                          className={`absolute right-0 top-0 bottom-0 w-3 z-[8] flex items-center justify-center touch-none cursor-ew-resize transition-colors ${
+                          className={`absolute right-0 top-0 bottom-0 w-4 sm:w-3 z-[8] flex items-center justify-center touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize transition-colors ${
                             isSelected
                               ? 'bg-[#23E2B8]/40 hover:bg-[#23E2B8]/75'
                               : 'bg-white/0 group-hover:bg-white/15 hover:bg-[#23E2B8]/65'
@@ -1266,10 +1398,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                                   kf.time,
                                 )
                               }
-                              onPointerMove={handleKfPointerMove}
-                              onPointerUp={handleKfPointerUp}
-                              onPointerCancel={handleKfPointerUp}
-                              className={`absolute bottom-[3px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 rounded-[1.5px] border transition-transform hover:scale-125 ${
+                              className={`absolute bottom-[3px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 rounded-[1.5px] border touch-none select-none [-webkit-touch-callout:none] after:content-[''] after:absolute after:-inset-2.5 transition-transform hover:scale-125 ${
                                 isActive
                                   ? 'bg-[#FFFFFF] border-[#F59E22] scale-125 z-20'
                                   : 'bg-[#F59E22] border-[#090D16] z-10'
@@ -1308,12 +1437,25 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                 </div>
               </div>
 
-              {/* Vertical Playhead Line */}
+              {/* Vertical Playhead Line & Interactive Head Handle */}
               <div
                 style={{ left: `${labelColW + currentTime * pxPerSec}px` }}
                 className="absolute top-0 bottom-0 w-0.5 bg-[#F59E22] pointer-events-none z-30"
               >
-                <div className="w-3 h-3 -ml-[5px] bg-[#F59E22] rotate-45 -mt-0.5 rounded-[1px]" />
+                <div
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Timeline playhead"
+                  aria-valuemin={0}
+                  aria-valuemax={project.duration}
+                  aria-valuenow={Number(currentTime.toFixed(2))}
+                  data-testid="timeline-playhead-handle"
+                  data-playhead-handle="true"
+                  onPointerDown={handleRulerPointerDown}
+                  className="pointer-events-auto touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize absolute top-0 left-1/2 -translate-x-1/2 w-8 h-8 sm:h-7 flex items-start justify-center z-40"
+                >
+                  <div className="w-3.5 h-3.5 bg-[#F59E22] rotate-45 -mt-0.5 rounded-[1.5px] shadow-[0_0_0_1.5px_#090D16] pointer-events-none" />
+                </div>
               </div>
             </div>
           </div>

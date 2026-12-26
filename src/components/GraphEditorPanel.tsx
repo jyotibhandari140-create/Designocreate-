@@ -56,7 +56,10 @@ const CAMERA_PROPS: { id: CameraAnimatableProperty; short: string }[] = [
   { id: 'x', short: 'Cam X' },
   { id: 'y', short: 'Cam Y' },
   { id: 'z', short: 'Cam Z' },
+  { id: 'targetZ', short: 'Aim Z' },
   { id: 'fov', short: 'FOV' },
+  { id: 'roll', short: 'Roll' },
+  { id: 'shake', short: 'Shake' },
 ];
 
 const PRESET_CURVES: { label: string; easing: EasingType; bezier?: BezierTuple }[] = [
@@ -148,7 +151,7 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
 
   const fallbackValue =
     effectiveTarget === 'camera'
-      ? project.camera[camProp]
+      ? (project.camera[camProp] ?? 0)
       : selectedLayer?.transform[layerProp] ?? 0;
 
   // Measure SVG responsive size
@@ -260,7 +263,11 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
     const { x } = getLocalPointer(e);
     if (x >= PAD_LEFT) {
       dragRef.current = { kind: 'scrub' };
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer capture is unavailable
+      }
       onSeek(xToTime(x));
     }
   };
@@ -305,8 +312,12 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
   const handleSvgPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
     if (drag.kind === 'keyframe') {
       onUpdateKeyframePoint(makeRef(drag.kfId), drag.latestTime, drag.latestValue, true);
@@ -619,7 +630,7 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
                     fill="#090D16"
                     stroke="#23E2B8"
                     strokeWidth={2}
-                    className="cursor-grab active:cursor-grabbing"
+                    className="cursor-grab active:cursor-grabbing touch-none"
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       onSelectKeyframe(makeRef(activeStartKf.id));
@@ -635,7 +646,11 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
                         baseBezier: activeBezier,
                         latestBezier: activeBezier,
                       };
-                      svgRef.current?.setPointerCapture(e.pointerId);
+                      try {
+                        svgRef.current?.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
                     }}
                   />
                   <circle
@@ -645,7 +660,7 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
                     fill="#090D16"
                     stroke="#23E2B8"
                     strokeWidth={2}
-                    className="cursor-grab active:cursor-grabbing"
+                    className="cursor-grab active:cursor-grabbing touch-none"
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       onSelectKeyframe(makeRef(activeStartKf.id));
@@ -661,7 +676,11 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
                         baseBezier: activeBezier,
                         latestBezier: activeBezier,
                       };
-                      svgRef.current?.setPointerCapture(e.pointerId);
+                      try {
+                        svgRef.current?.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore
+                      }
                     }}
                   />
                 </g>
@@ -677,7 +696,7 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
               <g
                 key={kf.id}
                 transform={`translate(${cx}, ${cy})`}
-                className="cursor-move"
+                className="cursor-move touch-none"
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   onSelectKeyframe(makeRef(kf.id));
@@ -687,7 +706,11 @@ export const GraphEditorPanel = forwardRef<GraphEditorHandle, GraphEditorPanelPr
                     latestTime: kf.time,
                     latestValue: kf.value,
                   };
-                  svgRef.current?.setPointerCapture(e.pointerId);
+                  try {
+                    svgRef.current?.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
                 }}
               >
                 <rect

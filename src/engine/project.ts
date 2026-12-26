@@ -83,10 +83,23 @@ export function validateProject(raw: unknown): { ok: true; project: Project } | 
     duration,
     fps,
     background: {
-      type: bgRaw.type === 'solid' ? 'solid' : 'gradient',
+      type:
+        bgRaw.type === 'solid' || bgRaw.type === 'radial' || bgRaw.type === 'image'
+          ? bgRaw.type
+          : 'gradient',
       colorA: typeof bgRaw.colorA === 'string' ? bgRaw.colorA : '#071126',
       colorB: typeof bgRaw.colorB === 'string' ? bgRaw.colorB : '#102446',
+      ...(typeof bgRaw.colorC === 'string' ? { colorC: bgRaw.colorC } : {}),
       angle: typeof bgRaw.angle === 'number' ? bgRaw.angle : 135,
+      ...(typeof bgRaw.imageSrc === 'string' ? { imageSrc: bgRaw.imageSrc } : {}),
+      ...(bgRaw.imageFit === 'contain' || bgRaw.imageFit === 'cover'
+        ? { imageFit: bgRaw.imageFit }
+        : {}),
+      ...(typeof bgRaw.imageOpacity === 'number' ? { imageOpacity: bgRaw.imageOpacity } : {}),
+      ...(typeof bgRaw.imageBlur === 'number' ? { imageBlur: bgRaw.imageBlur } : {}),
+      ...(typeof bgRaw.overlayColor === 'string' ? { overlayColor: bgRaw.overlayColor } : {}),
+      ...(typeof bgRaw.overlayOpacity === 'number' ? { overlayOpacity: bgRaw.overlayOpacity } : {}),
+      ...(typeof bgRaw.vignette === 'number' ? { vignette: bgRaw.vignette } : {}),
     },
     camera: {
       x: typeof camRaw.x === 'number' ? camRaw.x : 0,
@@ -94,12 +107,18 @@ export function validateProject(raw: unknown): { ok: true; project: Project } | 
       z: typeof camRaw.z === 'number' ? camRaw.z : 11.2,
       targetX: typeof camRaw.targetX === 'number' ? camRaw.targetX : 0,
       targetY: typeof camRaw.targetY === 'number' ? camRaw.targetY : 0,
+      ...(typeof camRaw.targetZ === 'number' ? { targetZ: camRaw.targetZ } : {}),
       fov: typeof camRaw.fov === 'number' ? camRaw.fov : 44,
+      ...(typeof camRaw.roll === 'number' ? { roll: camRaw.roll } : {}),
+      ...(typeof camRaw.shake === 'number' ? { shake: camRaw.shake } : {}),
       keyframes:
         camRaw.keyframes && typeof camRaw.keyframes === 'object'
           ? (camRaw.keyframes as Project['camera']['keyframes'])
           : {},
     },
+    ...(obj.lighting && typeof obj.lighting === 'object'
+      ? { lighting: obj.lighting as Project['lighting'] }
+      : {}),
     layers: obj.layers as Layer[],
     assets: Array.isArray(obj.assets) ? (obj.assets as ProjectAsset[]) : [],
     metadata:

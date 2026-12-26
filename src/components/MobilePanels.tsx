@@ -18,11 +18,14 @@ import {
   Image as ImageIcon,
   Keyboard,
   Layers,
+  LayoutTemplate,
   Lock,
   MoreHorizontal,
   Music,
+  Palette,
   Pause,
   PenTool,
+  PersonStanding,
   Play,
   Plus,
   RotateCcw,
@@ -30,20 +33,34 @@ import {
   Scissors,
   Search,
   Settings2,
+  Shuffle,
   Sliders,
   Smartphone,
   Sparkles,
   Square,
   Star,
+  Subtitles,
   Trash2,
   Type,
   Unlock,
   Upload,
+  Wand2,
   X,
+  Compass,
+  Mic,
 } from 'lucide-react';
+import { CAMERA_MOTION_PRESETS } from '../engine/actions';
 import { evaluateCamera, findKeyframeAtTime } from '../engine/animation';
 import { EASING_OPTIONS, type BezierTuple } from '../engine/easing';
+import {
+  OBJECT_CATEGORIES,
+  filterObjectsCatalog,
+  objectSvgToDataUrl,
+  type DesignObjectItem,
+  type ObjectCategory,
+} from '../engine/objectsCatalog';
 import { SAMPLE_ASSETS } from '../engine/samples';
+import type { ProjectTemplate } from '../engine/templates';
 import {
   ASPECT_RATIO_PRESETS,
   CAMERA_PROPERTY_LABELS,
@@ -51,24 +68,62 @@ import {
   type CameraAnimatableProperty,
   type CameraRig,
   type EasingType,
+  type EffectAnimatableProperty,
   type Layer,
   type LayerAnimatableProperty,
+  type LayerEffects,
+  type LayerMotionPath,
+  type LightingAnimatableProperty,
+  type LightingConfig,
   type ProjectAsset,
   type ProjectBackground,
   type ShapeKind,
+  type StickmanLayer,
   type TextLayer,
 } from '../engine/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useVisualViewport } from '../hooks/useVisualViewport';
 import { moduleRegistry } from '../modules/registry';
+import { ActionsSection } from './ActionsSection';
+import { BackgroundControls } from './BackgroundControls';
+import { ColorAdjustmentPanel } from './ColorAdjustmentPanel';
+import { EffectsSection } from './EffectsSection';
 import { ExpandableTextEditor } from './ExpandableTextEditor';
+import { LightingPanel } from './LightingPanel';
+import { MotionPathSection } from './MotionPathSection';
+import { PeoplePanel } from './PeoplePanel';
 import { PropertiesPanel, type SelectedKeyframeRef } from './PropertiesPanel';
+import { TemplatesPanel, type TemplateApplyMode } from './TemplatesPanel';
+import { TextStyleSection } from './TextStyleSection';
+import { CaptionsPanel } from './CaptionsPanel';
+import { PlacePanel } from './PlacePanel';
+import { RecipesPanel } from './RecipesPanel';
+import { VoicePanel } from './VoicePanel';
+import { TransitionsPanel } from './TransitionsPanel';
+import { MaskPanel } from './MaskPanel';
+import type { AlignAction } from '../engine/alignMath';
+import type {
+  LayerMaskConfig,
+  LayerTransitionConfig,
+  ProjectAudioSettings,
+  ProjectCaptions,
+} from '../engine/types';
+import type { MotionRecipe } from '../engine/recipes';
 import type { TabletKeyboardPreference } from '../shortcuts/deviceKeyboard';
 
 export type MobilePanelId =
   | 'add'
   | 'media'
   | 'layers'
+  | 'recipes'
+  | 'captions'
+  | 'voice'
+  | 'place'
+  | 'transitions'
+  | 'mask'
+  | 'templates'
+  | 'background'
+  | 'people'
   | 'text'
   | 'camera'
   | 'effects'
@@ -84,6 +139,15 @@ export const MOBILE_NAV_ITEMS: readonly {
   { id: 'add', label: 'Add', icon: Plus },
   { id: 'media', label: 'Media', icon: ImageIcon },
   { id: 'layers', label: 'Layers', icon: Layers },
+  { id: 'recipes', label: 'Recipes', icon: Wand2 },
+  { id: 'captions', label: 'Captions', icon: Subtitles },
+  { id: 'voice', label: 'Voice', icon: Mic },
+  { id: 'place', label: 'Place', icon: Compass },
+  { id: 'transitions', label: 'Trans', icon: Shuffle },
+  { id: 'mask', label: 'Mask', icon: Scissors },
+  { id: 'templates', label: 'Templates', icon: LayoutTemplate },
+  { id: 'background', label: 'BG', icon: Palette },
+  { id: 'people', label: 'People', icon: PersonStanding },
   { id: 'text', label: 'Text', icon: Type },
   { id: 'camera', label: 'Camera', icon: Camera },
   { id: 'effects', label: 'Effects', icon: Sparkles },
@@ -93,12 +157,21 @@ export const MOBILE_NAV_ITEMS: readonly {
 ];
 
 const PANEL_TITLES: Record<MobilePanelId, string> = {
-  add: 'Add Elements',
+  add: 'Add Media & Objects',
   media: 'Media Library',
   layers: 'Layers',
+  recipes: 'Motion Recipes',
+  captions: 'Captions & Subtitles',
+  voice: 'Voice & Audio Studio',
+  place: 'Place & Alignment',
+  transitions: 'Transitions',
+  mask: 'Mask & Track Matte',
+  templates: 'Templates Library',
+  background: 'Background',
+  people: 'People',
   text: 'Text Editor',
   camera: '2.5D Camera',
-  effects: 'Effects & Style',
+  effects: 'Effects & Color',
   animation: 'Animation',
   properties: 'Properties',
   more: 'More Options',
@@ -144,6 +217,8 @@ interface MobilePanelsProps {
   onSelectLayer: (id: string | null, multi?: boolean) => void;
   onAddText: () => void;
   onAddShape: (shape: ShapeKind) => void;
+  onAddDesignObject?: (item: DesignObjectItem) => void;
+  onApplyTemplate?: (template: ProjectTemplate, mode: TemplateApplyMode) => void;
   onAddComposition: () => void;
   onOpenPenTool: () => void;
   onEditPath: () => void;
@@ -164,7 +239,41 @@ interface MobilePanelsProps {
   onUpdateLayerContent: (layerId: string, patch: Record<string, unknown>, commit?: boolean) => void;
   onSetCameraPropValue: (prop: CameraAnimatableProperty, value: number) => void;
   onToggleCameraKeyframe: (prop: CameraAnimatableProperty) => void;
+  onApplyCameraPreset?: (presetId: string) => void;
   onResetCamera: () => void;
+  lighting?: LightingConfig;
+  editingMotionPath?: boolean;
+  onSetEffectValue?: (layerId: string, prop: EffectAnimatableProperty, value: number, commit?: boolean) => void;
+  onToggleEffectKeyframe?: (layerId: string, prop: EffectAnimatableProperty) => void;
+  onUpdateEffects?: (layerId: string, patch: Partial<LayerEffects>, commit?: boolean) => void;
+  onSetBlendMode?: (layerId: string, mode: NonNullable<Layer['blendMode']>) => void;
+  onUpdateMotionPath?: (layerId: string, patch: Partial<LayerMotionPath> | null, commit?: boolean) => void;
+  onToggleMotionPathProgressKf?: (layerId: string) => void;
+  onSetMotionPathProgress?: (layerId: string, value: number, commit?: boolean) => void;
+  onToggleEditMotionPath?: () => void;
+  editingStickmanJoints?: boolean;
+  onToggleEditStickmanJoints?: () => void;
+  onSeekTo?: (time: number) => void;
+  onStartCreateSketch?: (photo?: { name: string; src: string; width: number; height: number }) => void;
+  onAddBlankStickman?: () => void;
+  onEditStickmanLayerJoints?: (layerId: string) => void;
+  onApplyAction?: (
+    layerId: string,
+    opts: {
+      actionId: string;
+      startMode: 'in' | 'playhead' | 'out';
+      duration: number;
+      intensity: number;
+      easing: EasingType;
+    },
+  ) => void;
+  onReverseLayerKeyframes?: (layerId: string) => void;
+  onCenterLayer?: (layerId: string) => void;
+  onClearLayerKeyframes?: (layerId: string) => void;
+  onUpdateLighting?: (patch: Partial<LightingConfig>, commit?: boolean) => void;
+  onSetLightingKfValue?: (prop: LightingAnimatableProperty, value: number, commit?: boolean) => void;
+  onToggleLightingKeyframe?: (prop: LightingAnimatableProperty) => void;
+  onUploadBackgroundImage?: (file: File) => void;
   onUpdateKeyframeEasing: (ref: SelectedKeyframeRef, easing: EasingType, bezier?: BezierTuple) => void;
   onDeleteKeyframe: (ref: SelectedKeyframeRef) => void;
   onChangeBackground: (bg: ProjectBackground) => void;
@@ -212,6 +321,8 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onSelectLayer,
     onAddText,
     onAddShape,
+    onAddDesignObject,
+    onApplyTemplate,
     onAddComposition,
     onOpenPenTool,
     onEditPath,
@@ -232,7 +343,32 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onUpdateLayerContent,
     onSetCameraPropValue,
     onToggleCameraKeyframe,
+    onApplyCameraPreset,
     onResetCamera,
+    lighting,
+    editingMotionPath = false,
+    onSetEffectValue,
+    onToggleEffectKeyframe,
+    onUpdateEffects,
+    onSetBlendMode,
+    onUpdateMotionPath,
+    onToggleMotionPathProgressKf,
+    onSetMotionPathProgress,
+    onToggleEditMotionPath,
+    editingStickmanJoints = false,
+    onToggleEditStickmanJoints,
+    onSeekTo,
+    onStartCreateSketch,
+    onAddBlankStickman,
+    onEditStickmanLayerJoints,
+    onApplyAction,
+    onReverseLayerKeyframes,
+    onCenterLayer,
+    onClearLayerKeyframes,
+    onUpdateLighting,
+    onSetLightingKfValue,
+    onToggleLightingKeyframe,
+    onUploadBackgroundImage,
     onUpdateKeyframeEasing,
     onDeleteKeyframe,
     onChangeBackground,
@@ -256,11 +392,15 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
   } = props;
 
   const [mediaQuery, setMediaQuery] = useState('');
+  const [objectCategory, setObjectCategory] = useState<ObjectCategory>('all');
+  const [objectQuery, setObjectQuery] = useState('');
+  const [effectsSubTab, setEffectsSubTab] = useState<'effects' | 'color'>('effects');
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const { keyboardInset, isKeyboardOpen } = useVisualViewport();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   const shapes = moduleRegistry.getByKind('shape');
+  const filteredObjects = filterObjectsCatalog(objectQuery, objectCategory);
   const q = mediaQuery.trim().toLowerCase();
   const uploadedAssets = assets.filter(
     (a) => a.source === 'upload' && (!q || a.name.toLowerCase().includes(q)),
@@ -279,6 +419,16 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
 
   const evaluatedCam = evaluateCamera(camera, currentTime);
   const displayLayers = [...layers].reverse();
+
+  let activeCamKf: { easing: EasingType; time: number; property: CameraAnimatableProperty } | null =
+    null;
+  if (selectedKeyframe?.target === 'camera') {
+    const camProp = selectedKeyframe.property as CameraAnimatableProperty;
+    const found = camera.keyframes[camProp]?.find((k) => k.id === selectedKeyframe.keyframeId);
+    if (found) {
+      activeCamKf = { easing: found.easing, time: found.time, property: camProp };
+    }
+  }
 
   const dispatchUploadedFile = (file: File) => {
     const isAudio =
@@ -299,7 +449,9 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
   const sheetMaxHeightClass =
     activePanel === 'text'
       ? 'max-h-[min(46dvh,calc(100dvh-136px))]'
-      : 'max-h-[min(56dvh,calc(100dvh-116px))]';
+      : activePanel === 'properties'
+        ? 'h-[min(56dvh,calc(100dvh-116px))] max-h-[min(56dvh,calc(100dvh-116px))]'
+        : 'max-h-[min(56dvh,calc(100dvh-116px))]';
 
   return (
     <>
@@ -338,7 +490,14 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
             </div>
 
             {/* Panel Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto">
+            <div
+              data-testid="mobile-panel-body"
+              className={
+                activePanel === 'properties'
+                  ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+                  : 'flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y'
+              }
+            >
               {activePanel === 'add' && (
                 <div className="p-3.5 space-y-4">
                   <div className="grid grid-cols-2 gap-2">
@@ -384,23 +543,88 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     </button>
                   </div>
 
-                  <section className="space-y-2">
-                    <h3 className="text-xs font-semibold text-[#93A3BD]">Vector Shapes</h3>
+                  <section data-testid="mobile-objects-section" className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-semibold text-[#93A3BD]">Objects</h3>
+                      <span className="text-[10px] font-mono text-[#64748B]">
+                        {filteredObjects.length}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        aria-label="Search objects"
+                        value={objectQuery}
+                        onChange={(e) => setObjectQuery(e.target.value)}
+                        placeholder="Search shapes, arrows, icons, stickers…"
+                        className="w-full h-9 pl-8 pr-3 rounded-xl bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7] placeholder:text-[#64748B] focus:outline-none focus:border-[#23E2B8]"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+                      {OBJECT_CATEGORIES.map((cat) => {
+                        const active = objectCategory === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setObjectCategory(cat.id)}
+                            className={`shrink-0 h-7 px-2.5 rounded-lg text-[11px] font-medium border ${
+                              active
+                                ? 'bg-[#182338] border-[#23E2B8]/70 text-[#23E2B8]'
+                                : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD]'
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                     <div className="grid grid-cols-3 gap-2">
-                      {shapes.map((mod) => (
+                      {filteredObjects.map((item) => (
                         <button
-                          key={mod.id}
+                          key={item.id}
                           type="button"
                           onClick={() => {
-                            onAddShape(mod.shape);
+                            if (onAddDesignObject) {
+                              onAddDesignObject(item);
+                            } else if (item.shapeKind) {
+                              onAddShape(item.shapeKind);
+                            }
                             onSelectPanel(null);
                           }}
-                          className="min-h-[54px] rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] flex flex-col items-center justify-center gap-1 text-[11px] text-[#CBD5E1]"
+                          className="min-h-[60px] p-1.5 rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] flex flex-col items-center justify-center gap-1 text-[10px] text-[#CBD5E1]"
                         >
-                          <span style={{ color: mod.defaultFill }}>{shapeIcon(mod.shape)}</span>
-                          <span className="truncate max-w-full px-1">{mod.name.split(' ')[0]}</span>
+                          <img
+                            src={objectSvgToDataUrl(item.svg)}
+                            alt={item.name}
+                            className="w-7 h-7 object-contain pointer-events-none"
+                            loading="lazy"
+                          />
+                          <span className="truncate max-w-full px-1">{item.name}</span>
                         </button>
                       ))}
+                      {!objectQuery.trim() &&
+                        (objectCategory === 'all' || objectCategory === 'shapes') &&
+                        shapes
+                          .filter(
+                            (m) => !['rect', 'roundedRect', 'ellipse', 'diamond', 'star', 'ring'].includes(m.shape),
+                          )
+                          .map((mod) => (
+                            <button
+                              key={mod.id}
+                              type="button"
+                              onClick={() => {
+                                onAddShape(mod.shape);
+                                onSelectPanel(null);
+                              }}
+                              className="min-h-[60px] rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] flex flex-col items-center justify-center gap-1 text-[10px] text-[#CBD5E1]"
+                            >
+                              <span style={{ color: mod.defaultFill }}>{shapeIcon(mod.shape)}</span>
+                              <span className="truncate max-w-full px-1">{mod.name.split(' ')[0]}</span>
+                            </button>
+                          ))}
                     </div>
                   </section>
                 </div>
@@ -635,6 +859,58 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                 </div>
               )}
 
+              {activePanel === 'templates' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <TemplatesPanel
+                    hideHeader
+                    onApplyTemplate={(tpl, mode) => {
+                      onApplyTemplate?.(tpl, mode);
+                      onSelectPanel(null);
+                    }}
+                  />
+                </div>
+              )}
+
+              {activePanel === 'background' && (
+                <div className="p-3.5 space-y-3" data-testid="mobile-background-panel">
+                  <p className="text-[11px] text-[#93A3BD]">
+                    Customize your composition backdrop with solid colors, gradients, or images.
+                  </p>
+                  <BackgroundControls
+                    background={background}
+                    assets={assets}
+                    onChange={(next) => onChangeBackground(next)}
+                    onUploadBackgroundImage={onUploadBackgroundImage}
+                  />
+                </div>
+              )}
+
+              {activePanel === 'people' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <PeoplePanel
+                    hideHeader
+                    stickmanLayers={layers.filter((l): l is StickmanLayer => l.type === 'stickman')}
+                    selectedLayerId={selectedLayerId}
+                    onStartCreateSketch={(photo) => {
+                      onSelectPanel(null);
+                      onStartCreateSketch?.(photo);
+                    }}
+                    onAddBlankStickman={() => {
+                      onAddBlankStickman?.();
+                      onSelectPanel(null);
+                    }}
+                    onSelectLayer={(id) => {
+                      onSelectLayer(id);
+                      onSelectPanel('properties');
+                    }}
+                    onEditLayerJoints={(id) => {
+                      onSelectPanel(null);
+                      onEditStickmanLayerJoints?.(id);
+                    }}
+                  />
+                </div>
+              )}
+
               {activePanel === 'text' && (
                 <div className="p-3 space-y-3">
                   <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
@@ -669,16 +945,32 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                   </div>
 
                   {activeTextLayer ? (
-                    <ExpandableTextEditor
-                      layer={activeTextLayer}
-                      collapsed={textCollapsed}
-                      autoFocus={textAutoFocus}
-                      onToggleCollapse={onToggleTextCollapse}
-                      onDone={() => onSelectPanel(null)}
-                      onChange={(patch, commit) =>
-                        onUpdateLayerContent(activeTextLayer.id, patch, commit)
-                      }
-                    />
+                    <div className="space-y-4">
+                      <ExpandableTextEditor
+                        layer={activeTextLayer}
+                        collapsed={textCollapsed}
+                        autoFocus={textAutoFocus}
+                        onToggleCollapse={onToggleTextCollapse}
+                        onDone={() => onSelectPanel(null)}
+                        onChange={(patch, commit) =>
+                          onUpdateLayerContent(activeTextLayer.id, patch, commit)
+                        }
+                      />
+                      {!textCollapsed && (
+                        <div className="pt-2 border-t border-[#23314C]">
+                          <TextStyleSection
+                            content={activeTextLayer.content}
+                            onChange={(patch, commit) =>
+                              onUpdateLayerContent(
+                                activeTextLayer.id,
+                                patch as Record<string, unknown>,
+                                commit,
+                              )
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <div className="py-5 text-center space-y-3">
                       <p className="text-xs text-[#93A3BD]">No text layer in this project yet.</p>
@@ -696,7 +988,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
               )}
 
               {activePanel === 'camera' && (
-                <div className="p-3.5 space-y-4">
+                <div className="p-3.5 pb-6 space-y-4">
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
@@ -709,6 +1001,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     </button>
                     <button
                       type="button"
+                      data-testid="mobile-keyframe-camera-btn"
                       onClick={() => onToggleCameraKeyframe('z')}
                       className="min-h-[44px] px-3 rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#F59E22] inline-flex items-center justify-center gap-2"
                     >
@@ -716,6 +1009,55 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                       <span>Keyframe Camera</span>
                     </button>
                   </div>
+
+                  {activeCamKf && selectedKeyframe && (
+                    <section className="rounded-xl bg-[#121A2B] border border-[#F59E22]/45 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#F59E22] truncate">
+                          {CAMERA_PROPERTY_LABELS[activeCamKf.property]} ·{' '}
+                          {activeCamKf.time.toFixed(2)}s
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteKeyframe(selectedKeyframe)}
+                          aria-label="Delete selected camera keyframe"
+                          className="h-8 px-2.5 rounded-lg bg-[#090D16] text-xs text-[#EF4444] inline-flex items-center gap-1 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                      <select
+                        aria-label="Camera keyframe easing"
+                        value={activeCamKf.easing}
+                        onChange={(e) =>
+                          onUpdateKeyframeEasing(selectedKeyframe, e.target.value as EasingType)
+                        }
+                        className="w-full h-9 px-2.5 rounded-lg bg-[#090D16] border border-[#23314C] text-xs text-[#EEF2F7]"
+                      >
+                        {EASING_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </section>
+                  )}
+
+                  {onApplyCameraPreset && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {CAMERA_MOTION_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => onApplyCameraPreset(preset.id)}
+                          className="h-9 px-2 rounded-lg bg-[#121A2B] border border-[#23314C] hover:border-[#23E2B8] text-[11px] font-medium text-[#D6E0F0] truncate"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="space-y-3.5">
                     {(
@@ -725,7 +1067,10 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                         ['z', 3, 24, 0.1, '', 10.6],
                         ['targetX', -5, 5, 0.1, '', 0],
                         ['targetY', -5, 5, 0.1, '', 0],
+                        ['targetZ', -6, 6, 0.1, '', 0],
                         ['fov', 22, 80, 1, '°', 45],
+                        ['roll', -45, 45, 0.5, '°', 0],
+                        ['shake', 0, 100, 1, '%', 0],
                       ] as const
                     ).map(([prop, min, max, step, unit, def]) => {
                       const val = evaluatedCam[prop];
@@ -881,52 +1226,95 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     </p>
                   )}
 
-                  {/* Stage Backdrop */}
-                  <section className="space-y-2.5 pt-3 border-t border-[#23314C]">
-                    <h3 className="text-xs font-semibold text-[#93A3BD]">Stage Backdrop</h3>
-                    <div className="grid grid-cols-2 gap-1 p-1 bg-[#090D16] rounded-xl border border-[#23314C]">
-                      {(['gradient', 'solid'] as const).map((kind) => (
+                  {selectedLayer && selectedLayer.type !== 'audio' && onUpdateEffects && (
+                    <section className="pt-3 border-t border-[#23314C] space-y-3">
+                      <div
+                        role="tablist"
+                        aria-label="Effects and Color grading"
+                        className="grid grid-cols-2 gap-1 p-1 bg-[#090D16] rounded-lg border border-[#23314C]"
+                      >
                         <button
-                          key={kind}
                           type="button"
-                          onClick={() => onChangeBackground({ ...background, type: kind })}
-                          className={`h-9 rounded-lg text-xs font-medium capitalize ${
-                            background.type === kind
-                              ? 'bg-[#182338] text-[#EEF2F7]'
+                          role="tab"
+                          aria-selected={effectsSubTab === 'effects'}
+                          onClick={() => setEffectsSubTab('effects')}
+                          className={`h-8 rounded-md text-xs font-medium transition-colors ${
+                            effectsSubTab === 'effects'
+                              ? 'bg-[#182338] text-[#23E2B8]'
                               : 'text-[#93A3BD]'
                           }`}
                         >
-                          {kind}
+                          Effects
                         </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <label className="flex-1 min-h-[44px] flex items-center gap-2 px-3 rounded-xl bg-[#121A2B] border border-[#23314C] text-xs text-[#CBD5E1]">
-                        <input
-                          type="color"
-                          value={background.colorA}
-                          onChange={(e) =>
-                            onChangeBackground({ ...background, colorA: e.target.value })
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectsSubTab === 'color'}
+                          onClick={() => setEffectsSubTab('color')}
+                          className={`h-8 rounded-md text-xs font-medium transition-colors ${
+                            effectsSubTab === 'color'
+                              ? 'bg-[#182338] text-[#23E2B8]'
+                              : 'text-[#93A3BD]'
+                          }`}
+                        >
+                          Color
+                        </button>
+                      </div>
+                      {effectsSubTab === 'effects' ? (
+                        <EffectsSection
+                          layer={selectedLayer}
+                          currentTime={currentTime}
+                          onSetEffectValue={(prop, value, commit) =>
+                            onSetEffectValue?.(selectedLayer.id, prop, value, commit)
                           }
-                          className="w-5 h-5 rounded bg-transparent border-0 p-0"
+                          onToggleEffectKeyframe={(prop) =>
+                            onToggleEffectKeyframe?.(selectedLayer.id, prop)
+                          }
+                          onUpdateEffects={(patch, commit) =>
+                            onUpdateEffects(selectedLayer.id, patch, commit)
+                          }
+                          onSetBlendMode={(bm) => onSetBlendMode?.(selectedLayer.id, bm)}
                         />
-                        <span>{background.type === 'gradient' ? 'Start' : 'Color'}</span>
-                      </label>
-                      {background.type === 'gradient' && (
-                        <label className="flex-1 min-h-[44px] flex items-center gap-2 px-3 rounded-xl bg-[#121A2B] border border-[#23314C] text-xs text-[#CBD5E1]">
-                          <input
-                            type="color"
-                            value={background.colorB}
-                            onChange={(e) =>
-                              onChangeBackground({ ...background, colorB: e.target.value })
-                            }
-                            className="w-5 h-5 rounded bg-transparent border-0 p-0"
-                          />
-                          <span>End</span>
-                        </label>
+                      ) : (
+                        <ColorAdjustmentPanel
+                          layer={selectedLayer}
+                          currentTime={currentTime}
+                          onSetEffectValue={(prop, value, commit) =>
+                            onSetEffectValue?.(selectedLayer.id, prop, value, commit)
+                          }
+                          onToggleEffectKeyframe={(prop) =>
+                            onToggleEffectKeyframe?.(selectedLayer.id, prop)
+                          }
+                          onUpdateEffects={(patch, commit) =>
+                            onUpdateEffects(selectedLayer.id, patch, commit)
+                          }
+                        />
                       )}
-                    </div>
-                  </section>
+                    </section>
+                  )}
+
+                  {onUpdateLighting && (
+                    <section className="pt-3 border-t border-[#23314C]">
+                      <LightingPanel
+                        lighting={lighting}
+                        currentTime={currentTime}
+                        onUpdateLighting={(patch, commit) => onUpdateLighting(patch, commit)}
+                        onSetLightingKfValue={(prop, value, commit) =>
+                          onSetLightingKfValue?.(prop, value, commit)
+                        }
+                        onToggleLightingKeyframe={(prop) => onToggleLightingKeyframe?.(prop)}
+                      />
+                    </section>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectPanel('background')}
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#121A2B] border border-[#23314C] hover:border-[#23E2B8]/50 text-xs font-medium text-[#CBD5E1] inline-flex items-center justify-center gap-2"
+                  >
+                    <Palette className="w-4 h-4 text-[#23E2B8]" />
+                    <span>Open Background Settings</span>
+                  </button>
                 </div>
               )}
 
@@ -1024,15 +1412,56 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                       </select>
                     </section>
                   )}
+                  {selectedLayer && selectedLayer.type !== 'audio' && (
+                    <>
+                      {onUpdateMotionPath && (
+                        <section className="pt-3 border-t border-[#23314C]">
+                          <MotionPathSection
+                            layer={selectedLayer}
+                            currentTime={currentTime}
+                            projectDuration={duration}
+                            editingMotionPath={editingMotionPath}
+                            onUpdateMotionPath={(patch, commit) =>
+                              onUpdateMotionPath(selectedLayer.id, patch, commit)
+                            }
+                            onToggleProgressKeyframe={() =>
+                              onToggleMotionPathProgressKf?.(selectedLayer.id)
+                            }
+                            onSetProgressValue={(v, commit) =>
+                              onSetMotionPathProgress?.(selectedLayer.id, v, commit)
+                            }
+                            onToggleEditOnStage={() => {
+                              onToggleEditMotionPath?.();
+                              onSelectPanel(null);
+                            }}
+                          />
+                        </section>
+                      )}
+                      {onApplyAction && (
+                        <section className="pt-3 border-t border-[#23314C]">
+                          <ActionsSection
+                            layer={selectedLayer}
+                            currentTime={currentTime}
+                            onApplyAction={(opts) => onApplyAction(selectedLayer.id, opts)}
+                            onReverseKeyframes={() => onReverseLayerKeyframes?.(selectedLayer.id)}
+                            onCenterLayer={() => onCenterLayer?.(selectedLayer.id)}
+                            onClearLayerKeyframes={() => onClearLayerKeyframes?.(selectedLayer.id)}
+                          />
+                        </section>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
 
               {activePanel === 'properties' && (
-                <div className="h-full">
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <PropertiesPanel
                     defaultTab="layer"
                     layer={selectedLayer}
                     camera={camera}
+                    lighting={lighting}
+                    editingMotionPath={editingMotionPath}
                     duration={duration}
                     fps={fps}
                     currentTime={currentTime}
@@ -1041,8 +1470,27 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     onSetLayerPropValue={onSetLayerPropValue}
                     onToggleLayerKeyframe={onToggleLayerKeyframe}
                     onUpdateLayerContent={onUpdateLayerContent}
+                    onSetEffectValue={onSetEffectValue}
+                    onToggleEffectKeyframe={onToggleEffectKeyframe}
+                    onUpdateEffects={onUpdateEffects}
+                    onSetBlendMode={onSetBlendMode}
+                    onUpdateMotionPath={onUpdateMotionPath}
+                    onToggleMotionPathProgressKf={onToggleMotionPathProgressKf}
+                    onSetMotionPathProgress={onSetMotionPathProgress}
+                    onToggleEditMotionPath={() => {
+                      onToggleEditMotionPath?.();
+                      onSelectPanel(null);
+                    }}
+                    onApplyAction={onApplyAction}
+                    onReverseLayerKeyframes={onReverseLayerKeyframes}
+                    onCenterLayer={onCenterLayer}
+                    onClearLayerKeyframes={onClearLayerKeyframes}
+                    onUpdateLighting={onUpdateLighting}
+                    onSetLightingKfValue={onSetLightingKfValue}
+                    onToggleLightingKeyframe={onToggleLightingKeyframe}
                     onSetCameraPropValue={onSetCameraPropValue}
                     onToggleCameraKeyframe={onToggleCameraKeyframe}
+                    onApplyCameraPreset={onApplyCameraPreset}
                     onResetCamera={onResetCamera}
                     onUpdateKeyframeEasing={onUpdateKeyframeEasing}
                     onDeleteKeyframe={onDeleteKeyframe}
@@ -1051,6 +1499,12 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                       onSelectPanel(null);
                       onEditPath();
                     }}
+                    editingStickmanJoints={editingStickmanJoints}
+                    onToggleEditStickmanJoints={() => {
+                      onToggleEditStickmanJoints?.();
+                      onSelectPanel(null);
+                    }}
+                    onSeekTo={onSeekTo}
                     onExpandTextEditor={() => onSelectPanel('text')}
                   />
                 </div>
@@ -1246,7 +1700,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
         data-testid="mobile-bottom-nav"
         className="md:hidden shrink-0 bg-[#0E1422] border-t border-[#23314C] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] z-30"
       >
-        <div className="h-14 flex items-stretch overflow-x-auto no-scrollbar sm:grid sm:grid-cols-9">
+        <div className="h-14 flex items-stretch overflow-x-auto no-scrollbar">
           {MOBILE_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = activePanel === id;
             return (

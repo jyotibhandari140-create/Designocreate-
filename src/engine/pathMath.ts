@@ -275,3 +275,185 @@ export function createSampleWavePath(): VectorPathData {
     ],
   };
 }
+
+function cubicDerivative(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const inv = 1 - t;
+  return (
+    3 * inv * inv * (p1 - p0) +
+    6 * inv * t * (p2 - p1) +
+    3 * t * t * (p3 - p2)
+  );
+}
+
+/**
+ * Evaluates a cubic bezier VectorPathData at normalized progress t in [0..1]
+ * using arc-length approximation so objects glide at constant speed along curves.
+ */
+export function samplePathPointAndTangent(
+  path: VectorPathData,
+  tInput: number,
+): { x: number; y: number; dx: number; dy: number; angleDeg: number } {
+  const pts = path.points;
+  if (pts.length === 0) {
+    return { x: 0, y: 0, dx: 1, dy: 0, angleDeg: 0 };
+  }
+  if (pts.length === 1) {
+    return { x: pts[0].x, y: pts[0].y, dx: 1, dy: 0, angleDeg: 0 };
+  }
+
+  const t = Math.max(0, Math.min(1, Number.isFinite(tInput) ? tInput : 0));
+  const segCount = path.closed ? pts.length : pts.length - 1;
+  const subSamples = 16;
+
+  // Build cumulative arc-length table for smooth uniform-speed traversal
+  const lengths: number[] = [0];
+  let totalLen = 0;
+  for (let i = 0; i < segCount; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    let prevX = a.x;
+    let prevY = a.y;
+    for (let s = 1; s <= subSamples; s++) {
+      const u = s / subSamples;
+      const px = cubicPoint(a.x, a.x + a.outX, b.x + b.inX, b.x, u);
+      const py = cubicPoint(a.y, a.y + a.outY, b.y + b.inY, b.y, u);
+      totalLen += Math.hypot(px - prevX, py - prevY);
+      lengths.push(totalLen);
+      prevX = px;
+      prevY = py;
+    }
+  }
+
+  let segIdx = 0;
+  let localU = 0;
+
+  if (totalLen < 1e-4) {
+    return { x: pts[0].x, y: pts[0].y, dx: 1, dy: 0, angleDeg: 0 };
+  }
+
+  const targetLen = t * totalLen;
+  // Find segment sub-interval matching targetLen
+  let lo = 0;
+  let hi = lengths.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (lengths[mid] <= targetLen) lo = mid;
+    else hi = mid;
+  }
+  const segLen = Math.max(1e-6, lengths[hi] - lengths[lo]);
+  const frac = (targetLen - lengths[lo]) / segLen;
+  const globalStep = lo + frac;
+  segIdx = Math.min(segCount - 1, Math.floor(globalStep / subSamples));
+  localU = (globalStep - segIdx * subSamples) / subSamples;
+
+  const a = pts[segIdx];
+  const b = pts[(segIdx + 1) % pts.length];
+  const x = cubicPoint(a.x, a.x + a.outX, b.x + b.inX, b.x, localU);
+  const y = cubicPoint(a.y, a.y + a.outY, b.y + b.inY, b.y, localU);
+  const dx = cubicDerivative(a.x, a.x + a.outX, b.x + b.inX, b.x, localU);
+  const dy = cubicDerivative(a.y, a.y + a.outY, b.y + b.inY, b.y, localU);
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+
+  return {
+    x: roundTo(x, 3),
+    y: roundTo(y, 3),
+    dx: roundTo(dx, 3),
+    dy: roundTo(dy, 3),
+    angleDeg: roundTo(angleDeg, 2),
+  };
+}
+
+export function reversePath(path: VectorPathData): VectorPathData {
+  return {
+    ...path,
+    points: [...path.points].reverse().map((pt) => ({
+      ...pt,
+      inX: pt.outX,
+      inY: pt.outY,
+      outX: pt.inX,
+      outY: pt.inY,
+    })),
+  };
+}
+
+export type MotionPathPresetId = 'arc' | 'scurve' | 'orbit' | 'infinity' | 'wave' | 'diagonal';
+
+export const MOTION_PATH_PRESETS: readonly {
+  id: MotionPathPresetId;
+  label: string;
+}[] = [
+  { id: 'arc', label: 'Arc Lift' },
+  { id: 'scurve', label: 'S-Curve' },
+  { id: 'orbit', label: 'Orbit Loop' },
+  { id: 'infinity', label: 'Infinity ∞' },
+  { id: 'wave', label: 'Wave Float' },
+  { id: 'diagonal', label: 'Diagonal' },
+] as const;
+
+export function createMotionPathPreset(kind: MotionPathPresetId): VectorPathData {
+  if (kind === 'arc') {
+    return {
+      closed: false,
+      points: [
+        createPathPoint(-4.0, -1.2, 0, 0, 1.4, 2.2),
+        createPathPoint(0.0, 1.8, -1.6, 0, 1.6, 0),
+        createPathPoint(4.0, -1.2, -1.4, 2.2, 0, 0),
+      ],
+    };
+  }
+  if (kind === 'scurve') {
+    return {
+      closed: false,
+      points: [
+        createPathPoint(-4.2, -1.6, 0, 0, 1.8, 0.2),
+        createPathPoint(0.0, 0.0, -1.2, -1.8, 1.2, 1.8),
+        createPathPoint(4.2, 1.6, -1.8, -0.2, 0, 0),
+      ],
+    };
+  }
+  if (kind === 'orbit') {
+    const rx = 3.2;
+    const ry = 1.9;
+    const k = 0.55228475;
+    return {
+      closed: true,
+      points: [
+        createPathPoint(0, ry, -rx * k, 0, rx * k, 0),
+        createPathPoint(rx, 0, 0, ry * k, 0, -ry * k),
+        createPathPoint(0, -ry, rx * k, 0, -rx * k, 0),
+        createPathPoint(-rx, 0, 0, -ry * k, 0, ry * k),
+      ],
+    };
+  }
+  if (kind === 'infinity') {
+    return {
+      closed: true,
+      points: [
+        createPathPoint(0, 0, -1.4, -1.6, 1.4, 1.6),
+        createPathPoint(3.6, 0, 0, 1.8, 0, -1.8),
+        createPathPoint(0, 0, 1.4, -1.6, -1.4, 1.6),
+        createPathPoint(-3.6, 0, 0, 1.8, 0, -1.8),
+      ],
+    };
+  }
+  if (kind === 'wave') {
+    return {
+      closed: false,
+      points: [
+        createPathPoint(-4.4, 0, 0, 0, 0.8, 1.8),
+        createPathPoint(-2.2, 0, -0.8, 1.8, 0.8, -1.8),
+        createPathPoint(0, 0, -0.8, -1.8, 0.8, 1.8),
+        createPathPoint(2.2, 0, -0.8, 1.8, 0.8, -1.8),
+        createPathPoint(4.4, 0, -0.8, -1.8, 0, 0),
+      ],
+    };
+  }
+  return {
+    closed: false,
+    points: [
+      createPathPoint(-4.2, -2.0, 0, 0, 1.2, 0.4),
+      createPathPoint(4.2, 2.0, -1.2, -0.4, 0, 0),
+    ],
+  };
+}
+

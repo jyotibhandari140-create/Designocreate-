@@ -57,12 +57,14 @@ export function pasteLayersAtTime(
   clipboard: readonly Layer[],
   targetTime: number,
   existingLayers: readonly Layer[],
-  options: { fps?: number; snap?: boolean } = {},
+  options: { fps?: number; snap?: boolean; offsetX?: number; offsetY?: number } = {},
 ): { pasted: Layer[]; layers: Layer[]; maxOut: number } | null {
   if (clipboard.length === 0) return null;
 
   const fps = options.fps ?? 30;
   const snap = options.snap ?? true;
+  const offsetX = options.offsetX ?? 0;
+  const offsetY = options.offsetY ?? 0;
   const snappedTarget = snapTimeToFrame(Math.max(0, targetTime), fps, snap);
   const anchorIn = Math.min(...clipboard.map((l) => l.inPoint));
   const deltaTime = roundTo(snappedTarget - anchorIn, 3);
@@ -77,6 +79,13 @@ export function pasteLayersAtTime(
     copy.name = nextCopyName(src.name, usedNames);
     copy.inPoint = inPoint;
     copy.outPoint = outPoint;
+    if (offsetX !== 0 || offsetY !== 0) {
+      copy.transform = {
+        ...copy.transform,
+        x: roundTo(copy.transform.x + offsetX, 2),
+        y: roundTo(copy.transform.y + offsetY, 2),
+      };
+    }
     copy.keyframes = shiftAndCloneKeyframes(src.keyframes, inPoint - src.inPoint);
     return copy;
   });

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  clientXToTimelineTime,
   computeClipDragPatch,
   computeFitPxPerSec,
+  computeKeyframeDragTime,
+  computeScrubAutoScrollDelta,
   extendCompositionDurationNonDestructive,
   formatRulerTick,
   formatTimecode,
@@ -230,3 +233,96 @@ test('splitting a video layer advances second half trimStart by playbackRate', (
     assert.equal(second.content.trimStart, 4);
   }
 });
+
+test('clientXToTimelineTime maps pointer coordinates with scroll offset and frame snap', () => {
+  const t = clientXToTimelineTime({
+    clientX: 300,
+    scrollerLeft: 20,
+    scrollLeft: 96,
+    labelColWidth: 112,
+    pxPerSec: 96,
+    duration: 12,
+    fps: 30,
+    snap: true,
+  });
+  // trackOffsetX = 300 - 20 + 96 - 112 = 264 -> 264 / 96 = 2.75s -> snap @30fps = 2.767 (83/30 = 2.7666...)
+  assert.equal(t, 2.767);
+
+  // Clamps to [0, duration]
+  assert.equal(
+    clientXToTimelineTime({
+      clientX: 50,
+      scrollerLeft: 20,
+      scrollLeft: 0,
+      labelColWidth: 112,
+      pxPerSec: 96,
+      duration: 12,
+      fps: 30,
+      snap: true,
+    }),
+    0,
+  );
+  assert.equal(
+    clientXToTimelineTime({
+      clientX: 3000,
+      scrollerLeft: 20,
+      scrollLeft: 0,
+      labelColWidth: 112,
+      pxPerSec: 96,
+      duration: 12,
+      fps: 30,
+      snap: true,
+    }),
+    12,
+  );
+});
+
+test('computeKeyframeDragTime accounts for horizontal auto-scroll during drag', () => {
+  const moved = computeKeyframeDragTime({
+    startClientX: 200,
+    currentClientX: 248,
+    startScrollLeft: 0,
+    currentScrollLeft: 48,
+    originTime: 2,
+    pxPerSec: 96,
+    duration: 10,
+    fps: 30,
+    snap: false,
+  });
+  // dx = (248 - 200) + (48 - 0) = 96px -> +1.0s => 3.0s
+  assert.equal(moved, 3);
+});
+
+test('computeScrubAutoScrollDelta triggers only near left/right timeline track edges', () => {
+  assert.equal(
+    computeScrubAutoScrollDelta({
+      clientX: 380,
+      scrollerLeft: 0,
+      scrollerRight: 390,
+      labelColWidth: 112,
+      scrollLeft: 0,
+    }),
+    12.6,
+  );
+  assert.equal(
+    computeScrubAutoScrollDelta({
+      clientX: 120,
+      scrollerLeft: 0,
+      scrollerRight: 390,
+      labelColWidth: 112,
+      scrollLeft: 40,
+    }),
+    -9.6,
+  );
+  assert.equal(
+    computeScrubAutoScrollDelta({
+      clientX: 240,
+      scrollerLeft: 0,
+      scrollerRight: 390,
+      labelColWidth: 112,
+      scrollLeft: 40,
+    }),
+    0,
+  );
+});
+

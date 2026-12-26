@@ -1,679 +1,632 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  ArrowRight,
+  ArrowLeft,
+  ArrowUpRight,
+  CheckCircle2,
   Download,
   ExternalLink,
   Film,
   Globe,
-  HelpCircle,
+  Laptop,
   Layers,
-  Monitor,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   Sparkles,
-  Terminal,
-  X,
 } from 'lucide-react';
-import { BrandMark } from './BrandMark';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useScrollReveal } from '../hooks/useScrollReveal';
 import {
-  CURRENT_VERSION,
+  APP_VERSION,
+  checkLatestGitHubRelease,
+  detectClientPlatform,
+  formatBytes,
   GITHUB_RELEASES_URL,
-  fetchLatestRelease,
-  fetchReleaseHistory,
-  type ReleaseInfo,
+  GITHUB_REPO,
+  GITHUB_REPO_URL,
+  type InstallerPlatform,
+  type ReleaseCheckResult,
 } from '../services/updateManager';
+import { BrandMark } from './BrandMark';
+import { StudioWorkspacePreview } from './StudioWorkspacePreview';
 
 interface DownloadWebsiteProps {
   onLaunchApp: () => void;
 }
 
-type WebsitePage = 'home' | 'features' | 'download' | 'releases' | 'about' | 'faq';
+interface PlatformCardMeta {
+  id: InstallerPlatform;
+  name: string;
+  extension: string;
+  architecture: string;
+  requirement: string;
+  icon: React.FC<{ className?: string }>;
+}
+
+const PLATFORM_CARDS: PlatformCardMeta[] = [
+  {
+    id: 'windows',
+    name: 'Windows',
+    extension: '.exe',
+    architecture: 'x64 Installer',
+    requirement: 'Windows 10 or Windows 11',
+    icon: Laptop,
+  },
+  {
+    id: 'android',
+    name: 'Android',
+    extension: '.apk',
+    architecture: 'Installable APK',
+    requirement: 'Android 8.0+ (WebGL 2)',
+    icon: Smartphone,
+  },
+  {
+    id: 'macos',
+    name: 'macOS',
+    extension: '.dmg',
+    architecture: 'x64 & Apple Silicon',
+    requirement: 'macOS 12 Monterey or newer',
+    icon: Laptop,
+  },
+  {
+    id: 'linux',
+    name: 'Linux',
+    extension: '.AppImage',
+    architecture: 'x86_64 AppImage',
+    requirement: 'Ubuntu 22.04+, Fedora, Arch',
+    icon: Laptop,
+  },
+];
+
+const CAPABILITY_ITEMS = [
+  {
+    number: '01.',
+    title: '2.5D Depth Layer Stack',
+    description:
+      'Compose text, vector paths, shapes, images, video clips, and audio tracks in 3D space with independent Z depth, rotation, opacity, and perspective camera framing.',
+    icon: Layers,
+    iconColor: 'text-[#23E2B8]',
+    iconBg: 'bg-[#23E2B8]/10 border-[#23E2B8]/25',
+  },
+  {
+    number: '02.',
+    title: 'Client-Side Video Export',
+    description:
+      'Render frames at 360p through 4K up to 120 FPS with optional 180° motion blur and AAC or Opus audio sync using hardware WebCodecs acceleration.',
+    icon: Film,
+    iconColor: 'text-[#F59E22]',
+    iconBg: 'bg-[#F59E22]/10 border-[#F59E22]/25',
+  },
+  {
+    number: '03.',
+    title: 'Bezier Graph Editor',
+    description:
+      'Inspect and sculpt cubic-Bezier curves for position, scale, rotation, opacity, and camera motion with frame-accurate timeline scrubbing.',
+    icon: Sparkles,
+    iconColor: 'text-[#38BDF8]',
+    iconBg: 'bg-[#38BDF8]/10 border-[#38BDF8]/25',
+  },
+  {
+    number: '04.',
+    title: 'Offline-First Storage',
+    description:
+      'Projects autosave locally in IndexedDB and export as portable JSON files, keeping your assets private on your machine even without internet access.',
+    icon: Globe,
+    iconColor: 'text-[#23E2B8]',
+    iconBg: 'bg-[#23E2B8]/10 border-[#23E2B8]/25',
+  },
+];
 
 export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp }) => {
-  const [currentPage, setCurrentPage] = useState<WebsitePage>('home');
-  const [latestRelease, setLatestRelease] = useState<ReleaseInfo | null>(null);
-  const [releaseHistory, setReleaseHistory] = useState<ReleaseInfo[]>([]);
-  const [loadingReleases, setLoadingReleases] = useState<boolean>(true);
-  const [showIosModal, setShowIosModal] = useState(false);
+  const detectedPlatform = detectClientPlatform();
+  const { isInstallable, isInstalled, install } = usePWAInstall();
+  const [release, setRelease] = useState<ReleaseCheckResult | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const loadReleases = React.useCallback(async () => {
-    setLoadingReleases(true);
-    try {
-      const [latest, history] = await Promise.all([fetchLatestRelease(), fetchReleaseHistory()]);
-      setLatestRelease(latest);
-      setReleaseHistory(history);
-    } finally {
-      setLoadingReleases(false);
-    }
-  }, []);
+  const downloadsReveal = useScrollReveal<HTMLElement>(0.08);
+  const capabilitiesReveal = useScrollReveal<HTMLElement>(0.08);
 
-  React.useEffect(() => {
-    void loadReleases();
-  }, [loadReleases]);
-
-  const handleNavigate = (page: WebsitePage) => {
-    setCurrentPage(page);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const loadRelease = async () => {
+    setLoading(true);
+    const result = await checkLatestGitHubRelease(APP_VERSION);
+    setRelease(result);
+    setLoading(false);
   };
 
+  useEffect(() => {
+    let active = true;
+    checkLatestGitHubRelease(APP_VERSION).then((result) => {
+      if (!active) return;
+      setRelease(result);
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const recommendedAsset =
+    detectedPlatform !== 'web' && release ? release.assets[detectedPlatform] : null;
+
   return (
-    <div className="min-h-dvh w-full bg-[#080C15] text-[#EEF2F7] flex flex-col font-sans selection:bg-[#23E2B8] selection:text-[#090D16]">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-[#0E1422]/90 backdrop-blur-md border-b border-[#23314C] px-4 sm:px-8 h-16 flex items-center justify-between">
-        <div className="flex items-center gap-6">
-          <button
-            type="button"
-            onClick={() => handleNavigate('home')}
-            className="flex items-center gap-2.5 text-left group"
-          >
-            <BrandMark size={32} />
-            <div>
-              <span className="font-display font-bold text-base tracking-tight text-[#EEF2F7] group-hover:text-[#23E2B8] transition-colors">
-                Designocreate
-              </span>
-              <span className="block text-[10px] text-[#93A3BD] font-mono">v{CURRENT_VERSION} Official</span>
-            </div>
-          </button>
-
-          <nav className="hidden md:flex items-center gap-1 lg:gap-2">
-            {(
-              [
-                ['home', 'Home'],
-                ['features', 'Features'],
-                ['download', 'Download'],
-                ['releases', 'Release Notes'],
-                ['about', 'About'],
-                ['faq', 'FAQ'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => handleNavigate(id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  currentPage === id
-                    ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/40'
-                    : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#121A2B]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-        </div>
-
-        <div className="flex items-center gap-3">
+    <div className="min-h-dvh w-full bg-[#090D16] text-[#EEF2F7] overflow-x-clip">
+      {/* Three-Zone Sticky Top Navigation */}
+      <header className="sticky top-0 z-30 border-b border-[#1E2B44]/85 bg-[#090D16]/88 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-5 md:px-10 h-14 sm:h-16 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={onLaunchApp}
-            className="h-10 px-4 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center gap-1.5 shadow-lg shadow-[#23E2B8]/20 transition-all hover:scale-[1.02]"
+            className="group flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#23E2B8] rounded-lg"
           >
-            <span>Launch Web App</span>
-            <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+            <BrandMark
+              size={28}
+              className="transition-transform duration-200 group-hover:scale-105"
+            />
+            <span className="font-display font-semibold text-base tracking-tight text-[#EEF2F7]">
+              Designocreate
+            </span>
           </button>
-        </div>
-      </header>
 
-      {/* Mobile Nav Bar */}
-      <div className="md:hidden flex items-center overflow-x-auto gap-1 px-4 py-2 bg-[#0B101C]/95 backdrop-blur-md border-b border-[#23314C] shrink-0 no-scrollbar sticky top-16 z-30">
-        {(
-          [
-            ['home', 'Home'],
-            ['features', 'Features'],
-            ['download', 'Download'],
-            ['releases', 'Release Notes'],
-            ['about', 'About'],
-            ['faq', 'FAQ'],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => handleNavigate(id)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-              currentPage === id
-                ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/40'
-                : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-            }`}
+          <nav
+            aria-label="Primary website navigation"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-[#93A3BD]"
           >
-            {label}
-          </button>
-        ))}
-      </div>
+            <a
+              href="#preview"
+              className="relative py-1 hover:text-[#EEF2F7] transition-colors whitespace-nowrap shrink-0 after:content-[''] after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-[#23E2B8] after:scale-x-0 hover:after:scale-x-100 after:origin-left after:transition-transform after:duration-200"
+            >
+              Studio
+            </a>
+            <a
+              href="#downloads"
+              className="relative py-1 hover:text-[#EEF2F7] transition-colors whitespace-nowrap shrink-0 after:content-[''] after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-[#23E2B8] after:scale-x-0 hover:after:scale-x-100 after:origin-left after:transition-transform after:duration-200"
+            >
+              Downloads
+            </a>
+            <a
+              href="#capabilities"
+              className="relative py-1 hover:text-[#EEF2F7] transition-colors whitespace-nowrap shrink-0 after:content-[''] after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-[#23E2B8] after:scale-x-0 hover:after:scale-x-100 after:origin-left after:transition-transform after:duration-200"
+            >
+              Capabilities
+            </a>
+            <a
+              href={GITHUB_RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="relative py-1 hover:text-[#EEF2F7] transition-colors whitespace-nowrap shrink-0 after:content-[''] after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-[#23E2B8] after:scale-x-0 hover:after:scale-x-100 after:origin-left after:transition-transform after:duration-200"
+            >
+              Releases
+            </a>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="relative py-1 hover:text-[#EEF2F7] transition-colors whitespace-nowrap shrink-0 after:content-[''] after:absolute after:left-0 after:right-0 after:-bottom-0.5 after:h-px after:bg-[#23E2B8] after:scale-x-0 hover:after:scale-x-100 after:origin-left after:transition-transform after:duration-200"
+            >
+              GitHub
+            </a>
+          </nav>
 
-      {/* Main Content Area */}
-      <main className="flex-1">
-        {currentPage === 'home' && (
-          <div className="space-y-20 pb-20">
-            {/* Hero Section */}
-            <section className="relative pt-16 pb-20 px-4 sm:px-8 max-w-5xl mx-auto text-center space-y-6">
-              <div className="absolute inset-0 -z-10 pointer-events-none flex items-center justify-center">
-                <div className="w-[600px] h-[350px] bg-gradient-to-r from-[#23E2B8]/15 to-[#38BDF8]/15 blur-[120px] rounded-full" />
-              </div>
-
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#121A2B] border border-[#23314C] text-[#23E2B8] text-xs font-medium animate-pulse">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Designocreate v{CURRENT_VERSION} Released — 4K 60 FPS Export &amp; Graph Editor</span>
-              </div>
-
-              <h1 className="font-display font-extrabold text-4xl sm:text-6xl lg:text-7xl tracking-tight text-[#EEF2F7] leading-[1.1]">
-                Welcome to Designocreate
-              </h1>
-
-              <p className="text-lg sm:text-xl text-[#93A3BD] max-w-2xl mx-auto leading-relaxed">
-                Create. Animate. Design. Bring Your Imagination to Life with professional offline-first 2.5D motion graphics.
-              </p>
-
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('download')}
-                  className="h-12 px-7 rounded-xl bg-[#F59E22] hover:bg-[#FFA938] text-[#090D16] text-sm font-bold inline-flex items-center gap-2 shadow-xl shadow-[#F59E22]/20 transition-all hover:scale-[1.02]"
-                >
-                  <Download className="w-4 h-4 stroke-[2.5]" />
-                  <span>Download Now</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onLaunchApp}
-                  className="h-12 px-7 rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-sm font-semibold text-[#EEF2F7] inline-flex items-center gap-2 transition-colors"
-                >
-                  <span>Open in Browser</span>
-                  <Globe className="w-4 h-4 text-[#23E2B8]" />
-                </button>
-              </div>
-
-              {/* Hero Preview Card */}
-              <div className="mt-12 rounded-2xl bg-[#121A2B] border border-[#23314C] p-3 shadow-2xl overflow-hidden max-w-4xl mx-auto">
-                <div className="bg-[#090D16] rounded-xl aspect-[16/9] flex flex-col items-center justify-center relative border border-[#23314C] p-6 text-center">
-                  <Film className="w-16 h-16 text-[#23E2B8]/40 mb-3 animate-bounce" />
-                  <div className="font-display font-semibold text-lg text-[#EEF2F7]">
-                    Professional 2.5D Composition &amp; Timeline Preview
-                  </div>
-                  <p className="text-xs text-[#93A3BD] max-w-md mt-1">
-                    Layer-based motion graphics with custom keyframes, bezier easing, graph editor curves, and Pen Tool paths.
-                  </p>
-                </div>
-              </div>
-            </section>
-
-            {/* Feature Highlights Grid */}
-            <section className="px-4 sm:px-8 max-w-6xl mx-auto space-y-12">
-              <div className="text-center space-y-3">
-                <h2 className="font-display font-bold text-3xl text-[#EEF2F7]">
-                  Everything You Need for Pro Motion Design
-                </h2>
-                <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                  Engineered with WebCodecs and Three.js hardware acceleration for lightning-fast rendering.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {[
-                  {
-                    title: 'Graph Editor',
-                    desc: 'Fine-tune animation curves with precise cubic bezier handles and keyframe interpolation controls.',
-                    icon: Sparkles,
-                  },
-                  {
-                    title: 'Advanced Pen Tool',
-                    desc: 'Draw custom vector paths, smooth curves, and anchor point handles directly inside your composition.',
-                    icon: Layers,
-                  },
-                  {
-                    title: 'Director Mode & 2.5D',
-                    desc: 'Position layers across 3D depth, animate camera rigs, and build immersive parallax scenes.',
-                    icon: Film,
-                  },
-                  {
-                    title: 'Unlock 4K 60 FPS Export',
-                    desc: 'Export buttery-smooth 60 FPS video up to 4K UHD with hardware-accelerated MP4 and WebM encoding.',
-                    icon: Download,
-                  },
-                  {
-                    title: 'Offline-First & PWA',
-                    desc: 'Works completely offline without cloud uploads. IndexedDB secure local storage keeps your work private.',
-                    icon: ShieldCheck,
-                  },
-                  {
-                    title: 'Professional Shortcuts',
-                    desc: 'CapCut and Motion-inspired keyboard shortcuts system with global undo and redo history.',
-                    icon: Terminal,
-                  },
-                ].map((f, i) => (
-                  <div
-                    key={i}
-                    className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] hover:border-[#23E2B8]/50 transition-colors space-y-3 group"
-                  >
-                    <div className="w-10 h-10 rounded-xl bg-[#0E1422] border border-[#23314C] flex items-center justify-center text-[#23E2B8] group-hover:scale-110 transition-transform">
-                      <f.icon className="w-5 h-5" />
-                    </div>
-                    <h3 className="font-display font-semibold text-lg text-[#EEF2F7]">{f.title}</h3>
-                    <p className="text-xs text-[#93A3BD] leading-relaxed">{f.desc}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          </div>
-        )}
-
-        {currentPage === 'features' && (
-          <div className="py-16 px-4 sm:px-8 max-w-5xl mx-auto space-y-12">
-            <div className="text-center space-y-3">
-              <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Features Overview</h1>
-              <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                Explore the complete set of professional motion design capabilities built into Designocreate.
-              </p>
-            </div>
-
-            <div className="space-y-6">
-              {[
-                {
-                  title: '1. Professional Graph Editor',
-                  desc: 'Take complete control over your motion timing. Switch seamlessly between the timeline view and graph editor to manipulate ease-in, ease-out, linear, hold, and custom bezier velocity curves for every property.',
-                },
-                {
-                  title: '2. Vector Pen Tool & Paths',
-                  desc: 'Draw custom vector shapes, lines, and animated paths with interactive anchor points and smooth Bézier curve handles.',
-                },
-                {
-                  title: '3. Multi-Layer 2.5D Composition',
-                  desc: 'Combine images, videos, audio waveforms, text, vector shapes, and nested compositions with true Z-depth positioning and camera rig animations.',
-                },
-                {
-                  title: '4. Unlimited Duration & Extended Clips',
-                  desc: 'Extend image clips for seconds, minutes, or hours. Trim source videos with frame-accurate precision and loop or freeze frames effortlessly.',
-                },
-                {
-                  title: '5. Ultra HD 4K 60 FPS Export Engine',
-                  desc: 'Render out pristine videos from 360p up to 4K UHD at 20 to 60 FPS using browser WebCodecs with zero data uploads.',
-                },
-              ].map((feat, idx) => (
-                <div key={idx} className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] space-y-2">
-                  <h2 className="font-display font-bold text-xl text-[#23E2B8]">{feat.title}</h2>
-                  <p className="text-sm text-[#93A3BD] leading-relaxed">{feat.desc}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-
-        {currentPage === 'download' && (() => {
-          const releaseDateLabel = latestRelease?.hasPublishedRelease && latestRelease.publishedAt
-            ? new Date(latestRelease.publishedAt).toLocaleDateString()
-            : 'Pending release';
-          const releaseVersionLabel = latestRelease?.hasPublishedRelease
-            ? latestRelease.tagName
-            : `v${CURRENT_VERSION}`;
-
-          const windowsAsset = latestRelease?.assets.windows;
-          const macosAsset = latestRelease?.assets.macos;
-          const linuxAsset = latestRelease?.assets.linux;
-          const androidAsset = latestRelease?.assets.android;
-
-          const cards: Array<{
-            platform: string;
-            desc: string;
-            version: string;
-            size: string;
-            date: string;
-            icon: React.ComponentType<{ className?: string }>;
-            url?: string;
-            fileName?: string;
-            onClick?: () => void;
-            available: boolean;
-            buttonText?: string;
-            statusNote?: string;
-          }> = [
-            {
-              platform: 'Windows',
-              desc: 'Windows 10 / 11 (64-bit) · .exe installer',
-              version: windowsAsset ? releaseVersionLabel : 'Not published',
-              size: windowsAsset ? windowsAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
-              date: windowsAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
-              icon: Monitor,
-              url: windowsAsset?.url,
-              fileName: windowsAsset?.name,
-              available: Boolean(windowsAsset),
-              buttonText: windowsAsset ? 'Download (.exe)' : undefined,
-              statusNote: windowsAsset?.name,
-            },
-            {
-              platform: 'macOS',
-              desc: 'macOS Apple Silicon & Intel · .dmg image',
-              version: macosAsset ? releaseVersionLabel : 'Not published',
-              size: macosAsset ? macosAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
-              date: macosAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
-              icon: Terminal,
-              url: macosAsset?.url,
-              fileName: macosAsset?.name,
-              available: Boolean(macosAsset),
-              buttonText: macosAsset ? 'Download (.dmg)' : undefined,
-              statusNote: macosAsset?.name,
-            },
-            {
-              platform: 'Linux',
-              desc: 'Linux 64-bit · .AppImage package',
-              version: linuxAsset ? releaseVersionLabel : 'Not published',
-              size: linuxAsset ? linuxAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
-              date: linuxAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
-              icon: Globe,
-              url: linuxAsset?.url,
-              fileName: linuxAsset?.name,
-              available: Boolean(linuxAsset),
-              buttonText: linuxAsset ? 'Download (.AppImage)' : undefined,
-              statusNote: linuxAsset?.name,
-            },
-            {
-              platform: 'Android',
-              desc: 'Android package · .apk installer',
-              version: androidAsset ? releaseVersionLabel : 'Not published',
-              size: androidAsset ? androidAsset.formattedSize : loadingReleases ? 'Checking...' : 'Unavailable',
-              date: androidAsset ? releaseDateLabel : loadingReleases ? 'Checking GitHub...' : 'Pending release',
-              icon: Smartphone,
-              url: androidAsset?.url,
-              fileName: androidAsset?.name,
-              available: Boolean(androidAsset),
-              buttonText: androidAsset ? 'Download (.apk)' : undefined,
-              statusNote: androidAsset?.name,
-            },
-            {
-              platform: 'iPhone / iPad',
-              desc: 'Installable PWA via Safari',
-              version: `v${CURRENT_VERSION}`,
-              size: 'Instant',
-              date: 'PWA Web App',
-              icon: Smartphone,
-              onClick: () => setShowIosModal(true),
-              available: true,
-              buttonText: 'View Instructions',
-            },
-            {
-              platform: 'Web Browser',
-              desc: 'Run instantly with zero install',
-              version: `v${CURRENT_VERSION}`,
-              size: 'No Download',
-              date: 'Always Up to Date',
-              icon: Globe,
-              onClick: onLaunchApp,
-              available: true,
-              buttonText: 'Launch App',
-            },
-          ];
-
-          const hasAnyNativeBinary = Boolean(windowsAsset || macosAsset || linuxAsset || androidAsset);
-
-          return (
-            <div className="py-16 px-4 sm:px-8 max-w-6xl mx-auto space-y-10">
-              <div className="text-center space-y-3">
-                <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Download Center</h1>
-                <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                  Download buttons connect directly to verified GitHub Release assets. Platforms without a published build show Coming Soon.
-                </p>
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => void loadReleases()}
-                    disabled={loadingReleases}
-                    className="h-9 px-3.5 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#EEF2F7] inline-flex items-center gap-2 disabled:opacity-60 transition-colors"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-[#23E2B8] ${loadingReleases ? 'animate-spin' : ''}`} />
-                    <span>{loadingReleases ? 'Checking GitHub Releases...' : 'Refresh Release Status'}</span>
-                  </button>
-                  <a
-                    href={GITHUB_RELEASES_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-9 px-3.5 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] hover:text-[#EEF2F7] inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <span>View GitHub Releases</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              </div>
-
-              {!loadingReleases && !hasAnyNativeBinary && (
-                <div className="max-w-3xl mx-auto rounded-xl bg-[#121A2B] border border-[#23314C] px-5 py-3.5 text-center text-xs text-[#CBD5E1]">
-                  {latestRelease?.body ||
-                    'Native desktop and Android installers have not been published to GitHub Releases yet. You can launch the Web Browser editor or install the PWA right now.'}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {cards.map((card) => (
-                  <div
-                    key={card.platform}
-                    className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] flex flex-col justify-between space-y-5"
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="w-10 h-10 rounded-xl bg-[#090D16] border border-[#23314C] flex items-center justify-center text-[#23E2B8] shrink-0">
-                          <card.icon className="w-5 h-5" />
-                        </div>
-                        <span
-                          className={`font-mono text-xs px-2.5 py-1 rounded-full ${
-                            card.available
-                              ? 'bg-[#182338] text-[#23E2B8]'
-                              : 'bg-[#182338] text-[#93A3BD]'
-                          }`}
-                        >
-                          {card.version}
-                        </span>
-                      </div>
-                      <h3 className="font-display font-bold text-xl text-[#EEF2F7]">{card.platform}</h3>
-                      <p className="text-xs text-[#93A3BD]">{card.desc}</p>
-                      {card.statusNote && (
-                        <p className="text-[11px] font-mono text-[#93A3BD] truncate" title={card.statusNote}>
-                          {card.statusNote}
-                        </p>
-                      )}
-                      <div className="flex items-center justify-between text-[11px] font-mono text-[#93A3BD] pt-2 border-t border-[#23314C]">
-                        <span>{card.size}</span>
-                        <span>{card.date}</span>
-                      </div>
-                    </div>
-
-                    {card.available ? (
-                      card.onClick ? (
-                        <button
-                          type="button"
-                          onClick={card.onClick}
-                          className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
-                        >
-                          <span>{card.buttonText ?? 'Open'}</span>
-                          <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
-                        </button>
-                      ) : (
-                        <a
-                          href={card.url}
-                          download={card.fileName}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5 stroke-[2.5]" />
-                          <span>{card.buttonText ?? 'Download Installer'}</span>
-                        </a>
-                      )
-                    ) : (
-                      <button
-                        type="button"
-                        disabled
-                        className="w-full h-10 rounded-xl bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] cursor-not-allowed"
-                      >
-                        Coming Soon
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })()}
-
-        {currentPage === 'releases' && (
-          <div className="py-16 px-4 sm:px-8 max-w-4xl mx-auto space-y-8">
-            <div className="text-center space-y-3">
-              <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Release Notes</h1>
-              <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                Changelog and version history published on GitHub Releases for Designocreate.
-              </p>
-            </div>
-
-            <div className="space-y-6">
-              {loadingReleases ? (
-                <div className="p-8 rounded-2xl bg-[#121A2B] border border-[#23314C] text-center text-sm text-[#93A3BD]">
-                  Loading release history from GitHub...
-                </div>
-              ) : releaseHistory.length === 0 ? (
-                <div className="p-8 rounded-2xl bg-[#121A2B] border border-[#23314C] text-center space-y-4">
-                  <p className="text-sm text-[#CBD5E1]">
-                    No GitHub Releases have been published yet.
-                  </p>
-                  <a
-                    href={GITHUB_RELEASES_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-10 px-4 rounded-xl bg-[#182338] hover:bg-[#223250] border border-[#23314C] text-xs font-semibold text-[#EEF2F7] inline-flex items-center gap-2 transition-colors"
-                  >
-                    <span>Open GitHub Releases Page</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              ) : (
-                releaseHistory.map((rel) => (
-                  <div key={rel.tagName} className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <span className="font-display font-bold text-lg text-[#EEF2F7]">{rel.name}</span>
-                        <span className="px-2.5 py-0.5 rounded bg-[#182338] text-[#23E2B8] font-mono text-xs">
-                          {rel.tagName}
-                        </span>
-                      </div>
-                      {rel.publishedAt && (
-                        <span className="text-xs text-[#93A3BD] font-mono">
-                          {new Date(rel.publishedAt).toLocaleDateString()}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs sm:text-sm text-[#CBD5E1] whitespace-pre-line leading-relaxed">
-                      {rel.body}
-                    </p>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {currentPage === 'about' && (
-          <div className="py-16 px-4 sm:px-8 max-w-4xl mx-auto space-y-8">
-            <div className="text-center space-y-3">
-              <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">About Designocreate</h1>
-              <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                Built for creators, animators, and motion designers who demand local-first speed and pro performance.
-              </p>
-            </div>
-
-            <div className="p-8 rounded-2xl bg-[#121A2B] border border-[#23314C] space-y-4 text-sm text-[#CBD5E1] leading-relaxed">
-              <p>
-                Designocreate is a professional 2.5D motion graphics and animation application designed to give creators full offline capability and hardware-accelerated rendering directly in the browser or via desktop/mobile packages.
-              </p>
-              <p>
-                With advanced features like a Bézier graph editor, vector pen tool, multi-layer Z-depth camera animation, and 4K 60 FPS WebCodecs export, Designocreate provides desktop-class power without cloud lock-in or subscription bloat.
-              </p>
-            </div>
-          </div>
-        )}
-
-        {currentPage === 'faq' && (
-          <div className="py-16 px-4 sm:px-8 max-w-4xl mx-auto space-y-8">
-            <div className="text-center space-y-3">
-              <h1 className="font-display font-extrabold text-4xl text-[#EEF2F7]">Frequently Asked Questions</h1>
-              <p className="text-sm text-[#93A3BD] max-w-xl mx-auto">
-                Got questions? We have answers.
-              </p>
-            </div>
-
-            <div className="space-y-4">
-              {[
-                {
-                  q: 'Is Designocreate really free?',
-                  a: 'Yes! Designocreate is open and free to use for all creators.',
-                },
-                {
-                  q: 'Where are my project files stored?',
-                  a: 'All projects are stored securely on your device using browser IndexedDB storage. Your files never leave your computer unless you explicitly export or share them.',
-                },
-                {
-                  q: 'How do automatic updates work?',
-                  a: 'Designocreate checks GitHub Releases for new versions and updates automatically for the web PWA while keeping your IndexedDB project data safe.',
-                },
-                {
-                  q: 'Can I export 4K 60 FPS video?',
-                  a: 'Yes, Designocreate features a high-performance WebCodecs export engine supporting up to 4K UHD at 60 FPS with MP4 and WebM containers.',
-                },
-              ].map((faq, idx) => (
-                <div key={idx} className="p-6 rounded-2xl bg-[#121A2B] border border-[#23314C] space-y-2">
-                  <h3 className="font-display font-bold text-base text-[#EEF2F7] flex items-center gap-2">
-                    <HelpCircle className="w-4 h-4 text-[#23E2B8]" />
-                    <span>{faq.q}</span>
-                  </h3>
-                  <p className="text-xs sm:text-sm text-[#93A3BD] pl-6 leading-relaxed">{faq.a}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </main>
-
-      {/* Footer */}
-      <footer className="border-t border-[#23314C] bg-[#0B101C] py-8 px-4 sm:px-8 text-center text-xs text-[#93A3BD] space-y-3">
-        <div className="flex items-center justify-center gap-2">
-          <BrandMark size={20} />
-          <span className="font-display font-semibold text-[#EEF2F7]">Designocreate</span>
-        </div>
-        <p>&copy; {new Date().getFullYear()} Designocreate. Open-source motion graphics &amp; animation system.</p>
-      </footer>
-
-      {/* iPhone Install Modal */}
-      {showIosModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Install on iPhone instructions"
-        >
-          <div className="w-full max-w-sm rounded-2xl bg-[#121A2B] border border-[#23314C] p-6 text-[#EEF2F7] space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-base">Install on iPhone or iPad</h3>
-              <button
-                type="button"
-                onClick={() => setShowIosModal(false)}
-                className="p-1.5 rounded-lg text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs sm:text-sm text-[#93A3BD] leading-relaxed">
-              1. Open this website in <strong className="text-[#EEF2F7]">Safari</strong> on your iOS device.
-              <br /><br />
-              2. Tap the <strong className="text-[#EEF2F7]">Share</strong> button in the browser toolbar.
-              <br /><br />
-              3. Scroll down and select <strong className="text-[#EEF2F7]">Add to Home Screen</strong>.
-            </p>
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => setShowIosModal(false)}
-              className="w-full h-10 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-bold transition-colors"
+              onClick={onLaunchApp}
+              className="dc-cta-primary h-9 px-4 rounded-lg bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-[0_6px_20px_-6px_rgba(35,226,184,0.5)]"
             >
-              Got it
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Launch Editor</span>
             </button>
           </div>
         </div>
-      )}
+      </header>
+
+      {/* Atmospheric Animated Hero Section */}
+      <section className="relative overflow-hidden border-b border-[#1E2B44]/80">
+        {/* Ambient Compositor-Only Gradient + Glow Layer */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div
+            className="dc-hero-aurora absolute -inset-x-20 -top-28 bottom-0 opacity-90"
+            style={{
+              background:
+                'radial-gradient(62% 58% at 50% 16%, rgba(35, 226, 184, 0.14) 0%, rgba(19, 120, 124, 0.08) 38%, rgba(9, 13, 22, 0) 75%)',
+            }}
+          />
+          <div
+            className="dc-hero-orb absolute -top-24 left-1/4 w-[420px] h-[420px] rounded-full blur-3xl"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(56, 189, 248, 0.12) 0%, rgba(35, 226, 184, 0.04) 55%, transparent 75%)',
+            }}
+          />
+          <div
+            className="dc-hero-orb absolute top-12 right-[12%] w-[360px] h-[360px] rounded-full blur-3xl"
+            style={{
+              animationDelay: '-7s',
+              background:
+                'radial-gradient(circle, rgba(245, 158, 34, 0.09) 0%, rgba(19, 120, 124, 0.05) 55%, transparent 75%)',
+            }}
+          />
+          <div
+            className="absolute inset-0 opacity-25"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, rgba(35, 49, 76, 0.45) 1px, transparent 1px), linear-gradient(to bottom, rgba(35, 49, 76, 0.45) 1px, transparent 1px)',
+              backgroundSize: '56px 56px',
+              maskImage: 'radial-gradient(ellipse 72% 72% at 50% 24%, black 20%, transparent 80%)',
+              WebkitMaskImage:
+                'radial-gradient(ellipse 72% 72% at 50% 24%, black 20%, transparent 80%)',
+            }}
+          />
+        </div>
+
+        <div className="relative max-w-6xl mx-auto px-5 md:px-10 pt-12 pb-14 md:pt-16 md:pb-16 text-center flex flex-col items-center">
+          <div className="dc-fade-up text-xs font-mono text-[#93A3BD] flex flex-wrap items-center justify-center gap-2">
+            <span>Version {APP_VERSION}</span>
+            <span aria-hidden="true">·</span>
+            <span>{GITHUB_REPO}</span>
+          </div>
+
+          <h1
+            className="dc-fade-up mt-4 font-display font-bold tracking-tight text-[#EEF2F7] leading-[1.06] max-w-4xl"
+            style={{
+              fontSize: 'clamp(2.25rem, 4.5vw, 3.75rem)',
+              textWrap: 'balance',
+              animationDelay: '70ms',
+            }}
+          >
+            2.5D motion graphics, engineered for local speed.
+          </h1>
+
+          <p
+            className="dc-fade-up mt-5 text-base sm:text-lg text-[#93A3BD] leading-relaxed max-w-2xl"
+            style={{ animationDelay: '130ms' }}
+          >
+            Animate text, vector paths, shapes, video, and audio across a depth-aware Z camera
+            stage. Export MP4 and WebM directly on your device with WebCodecs — no server uploads
+            or subscriptions.
+          </p>
+
+          <div
+            className="dc-fade-up mt-7 flex flex-wrap items-center justify-center gap-3"
+            style={{ animationDelay: '190ms' }}
+          >
+            <button
+              type="button"
+              onClick={onLaunchApp}
+              className="dc-cta-primary h-11 px-6 rounded-xl bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 shadow-[0_12px_32px_-8px_rgba(35,226,184,0.5)]"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Launch Web Studio</span>
+            </button>
+
+            {recommendedAsset?.available && recommendedAsset.downloadUrl ? (
+              <a
+                href={recommendedAsset.downloadUrl}
+                download
+                className="group h-11 px-5 rounded-xl bg-[#121A2B]/90 hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/60 text-sm font-medium text-[#EEF2F7] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all duration-200 hover:-translate-y-0.5"
+              >
+                <Download className="w-4 h-4 text-[#23E2B8] transition-transform duration-200 group-hover:translate-y-0.5" />
+                <span>
+                  Download {recommendedAsset.fileName?.split('.').pop()?.toUpperCase()}
+                </span>
+              </a>
+            ) : (
+              <a
+                href="#downloads"
+                className="group h-11 px-5 rounded-xl bg-[#121A2B]/90 hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/60 text-sm font-medium text-[#EEF2F7] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all duration-200 hover:-translate-y-0.5"
+              >
+                <Download className="w-4 h-4 text-[#23E2B8] transition-transform duration-200 group-hover:translate-y-0.5" />
+                <span>Desktop &amp; Mobile Builds</span>
+              </a>
+            )}
+
+            {!isInstalled && isInstallable && (
+              <button
+                type="button"
+                onClick={install}
+                className="h-11 px-5 rounded-xl bg-[#0E1422] hover:bg-[#182338] border border-[#23E2B8]/40 hover:border-[#23E2B8] text-sm font-medium text-[#23E2B8] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all duration-200 hover:-translate-y-0.5"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Install PWA</span>
+              </button>
+            )}
+          </div>
+
+          <div
+            className="dc-fade-up mt-8 pt-6 border-t border-[#1E2B44]/70 w-full max-w-3xl grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-mono text-[#93A3BD]"
+            style={{ animationDelay: '250ms' }}
+          >
+            <span>WebCodecs MP4 &amp; WebM</span>
+            <span aria-hidden="true" className="hidden sm:inline text-[#334669]">
+              ·
+            </span>
+            <span>360p to 4K · 120 FPS</span>
+            <span aria-hidden="true" className="hidden sm:inline text-[#334669]">
+              ·
+            </span>
+            <span>Z-Depth Camera Stage</span>
+            <span aria-hidden="true" className="hidden sm:inline text-[#334669]">
+              ·
+            </span>
+            <span>Offline IndexedDB</span>
+          </div>
+        </div>
+      </section>
+
+      <main className="max-w-6xl mx-auto px-5 md:px-10 py-14 md:py-20 space-y-24">
+        {/* Large Real Designocreate Studio Workspace Preview */}
+        <StudioWorkspacePreview onLaunchApp={onLaunchApp} />
+
+        {/* Soft Gradient Section Transition Divider */}
+        <div
+          aria-hidden="true"
+          className="h-px w-full bg-gradient-to-r from-transparent via-[#23314C] to-transparent"
+        />
+
+        {/* Genuine GitHub Releases Download Section */}
+        <section
+          id="downloads"
+          ref={downloadsReveal.ref}
+          className={`space-y-6 dc-reveal ${downloadsReveal.isVisible ? 'dc-reveal-visible' : ''}`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#1E2B44]">
+            <div className="space-y-1.5">
+              <h2 className="font-display font-semibold text-2xl sm:text-[28px] tracking-tight text-[#EEF2F7]">
+                Official Downloads
+              </h2>
+              <p className="text-sm text-[#93A3BD]">
+                Live asset check against GitHub Releases for{' '}
+                <span className="font-mono text-[#CBD5E1]">{GITHUB_REPO}</span>. Only verified
+                binaries present in the latest release show download buttons.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={loadRelease}
+                disabled={loading}
+                className="h-9 px-3.5 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#344A72] text-xs font-medium text-[#CBD5E1] hover:text-[#EEF2F7] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-200"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Refresh Releases</span>
+              </button>
+              <a
+                href={release?.releaseUrl || GITHUB_RELEASES_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="group h-9 px-3.5 rounded-lg bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#344A72] text-xs font-medium text-[#EEF2F7] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-200"
+              >
+                <span>GitHub Releases</span>
+                <ExternalLink className="w-3.5 h-3.5 text-[#93A3BD] transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+              </a>
+            </div>
+          </div>
+
+          {/* Release Status Notice */}
+          <div className="rounded-xl bg-[#0E1422] border border-[#23314C] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-[#CBD5E1]">
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 text-[#93A3BD] animate-spin shrink-0" />
+                  <span>Checking GitHub Releases for published installers...</span>
+                </>
+              ) : release?.status === 'no_release' ? (
+                <span>
+                  No published GitHub Release tag is live yet. Native installers will appear here
+                  automatically once a release tag is built.
+                </span>
+              ) : release?.status === 'error' ? (
+                <span className="text-[#FDE68A]">
+                  Could not query GitHub Releases ({release.errorMessage}). You can check the
+                  Releases page directly or run the Web Studio below.
+                </span>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-[#23E2B8] shrink-0" />
+                  <span>
+                    Latest Release:{' '}
+                    <span className="font-mono text-[#EEF2F7]">
+                      {release?.tagName ?? `v${APP_VERSION}`}
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
+
+            {release?.checksumUrl && (
+              <a
+                href={release.checksumUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-[#23E2B8] hover:underline font-mono whitespace-nowrap"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>SHA256SUMS.txt</span>
+              </a>
+            )}
+          </div>
+
+          {/* Platform Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {PLATFORM_CARDS.map((card, index) => {
+              const Icon = card.icon;
+              const asset = release?.assets[card.id];
+              const isAvailable = Boolean(asset?.available && asset.downloadUrl);
+              const isCurrentDevice = detectedPlatform === card.id;
+
+              return (
+                <article
+                  key={card.id}
+                  style={{ transitionDelay: `${index * 60}ms` }}
+                  className={`dc-card-interactive dc-reveal ${
+                    downloadsReveal.isVisible ? 'dc-reveal-visible' : ''
+                  } rounded-2xl bg-[#121A2B] border p-5 flex flex-col justify-between gap-5 ${
+                    isCurrentDevice
+                      ? 'border-[#23E2B8]/55 shadow-[0_14px_34px_-16px_rgba(35,226,184,0.38)] hover:border-[#23E2B8]'
+                      : 'border-[#23314C] hover:border-[#374D76] hover:bg-[#151F33] hover:shadow-[0_18px_36px_-18px_rgba(0,0,0,0.8)]'
+                  }`}
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-7 h-7 rounded-lg bg-[#0E1422] border border-[#23314C] inline-flex items-center justify-center">
+                          <Icon className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
+                        </span>
+                        <h3 className="font-display font-semibold text-base text-[#EEF2F7]">
+                          {card.name}
+                        </h3>
+                      </div>
+                      <span className="font-mono text-xs text-[#93A3BD]">{card.extension}</span>
+                    </div>
+
+                    <div className="text-xs text-[#93A3BD] space-y-0.5">
+                      <p>{card.architecture}</p>
+                      <p>{card.requirement}</p>
+                      {isCurrentDevice && (
+                        <p className="text-[#23E2B8] pt-1 font-medium">Detected for this device</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-[#1E2B44]">
+                    {loading ? (
+                      <div className="h-9 rounded-lg bg-[#0E1422] border border-[#23314C] flex items-center justify-center text-xs text-[#93A3BD]">
+                        Checking...
+                      </div>
+                    ) : isAvailable && asset?.downloadUrl ? (
+                      <>
+                        <a
+                          href={asset.downloadUrl}
+                          download
+                          className="dc-cta-primary group w-full h-9 px-3 rounded-lg bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-[0_6px_18px_-6px_rgba(35,226,184,0.45)]"
+                        >
+                          <Download className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-y-0.5" />
+                          <span>Download {card.extension}</span>
+                        </a>
+                        <div className="text-[11px] font-mono tabular-nums text-[#93A3BD] truncate text-center">
+                          {asset.fileName}
+                          {asset.sizeBytes ? ` · ${formatBytes(asset.sizeBytes)}` : ''}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          disabled
+                          className="w-full h-9 px-3 rounded-lg bg-[#0E1422] border border-[#23314C] text-xs font-medium text-[#93A3BD] cursor-not-allowed"
+                        >
+                          Coming Soon
+                        </button>
+                        <p className="text-[11px] text-[#64748B] text-center">
+                          Use Web Studio or PWA offline now
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Soft Gradient Section Transition Divider */}
+        <div
+          aria-hidden="true"
+          className="h-px w-full bg-gradient-to-r from-transparent via-[#23314C] to-transparent"
+        />
+
+        {/* Capabilities */}
+        <section
+          id="capabilities"
+          ref={capabilitiesReveal.ref}
+          className={`space-y-6 dc-reveal ${capabilitiesReveal.isVisible ? 'dc-reveal-visible' : ''}`}
+        >
+          <div className="pb-4 border-b border-[#1E2B44] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1">
+              <h2 className="font-display font-semibold text-2xl sm:text-[28px] tracking-tight text-[#EEF2F7]">
+                Core Capabilities
+              </h2>
+              <p className="text-sm text-[#93A3BD]">
+                Hardware-accelerated 2.5D compositing, curve easing, and client-side rendering built
+                into one compact studio.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onLaunchApp}
+              className="group text-xs font-medium text-[#23E2B8] hover:text-[#3CEBC4] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <span>Try in Web Studio</span>
+              <ArrowUpRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {CAPABILITY_ITEMS.map((item, index) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.number}
+                  style={{ transitionDelay: `${index * 70}ms` }}
+                  className={`dc-card-interactive dc-reveal ${
+                    capabilitiesReveal.isVisible ? 'dc-reveal-visible' : ''
+                  } group rounded-2xl bg-[#0E1422] hover:bg-[#121A2B] border border-[#23314C] hover:border-[#374D76] p-6 space-y-3 hover:shadow-[0_18px_36px_-18px_rgba(0,0,0,0.75)]`}
+                >
+                  <div className="flex items-center gap-2.5 text-[#EEF2F7] font-display font-semibold text-base">
+                    <span
+                      className={`w-8 h-8 rounded-lg border inline-flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 ${item.iconBg}`}
+                    >
+                      <Icon className={`w-4 h-4 ${item.iconColor}`} />
+                    </span>
+                    <span className="font-mono text-xs text-[#64748B]">{item.number}</span>
+                    <span>{item.title}</span>
+                  </div>
+                  <p className="text-sm text-[#93A3BD] leading-relaxed">{item.description}</p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-[#1E2B44] bg-[#090D16] py-8">
+        <div className="max-w-6xl mx-auto px-5 md:px-10 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#93A3BD]">
+          <div className="flex items-center gap-2">
+            <BrandMark size={20} />
+            <span className="font-display font-medium text-[#EEF2F7]">Designocreate</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono">v{APP_VERSION}</span>
+          </div>
+          <div className="flex items-center gap-5">
+            <button
+              type="button"
+              onClick={onLaunchApp}
+              className="hover:text-[#EEF2F7] transition-colors"
+            >
+              Web Studio
+            </button>
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-[#EEF2F7] transition-colors"
+            >
+              GitHub Repository
+            </a>
+            <a
+              href={GITHUB_RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-[#EEF2F7] transition-colors"
+            >
+              Releases
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 };
+

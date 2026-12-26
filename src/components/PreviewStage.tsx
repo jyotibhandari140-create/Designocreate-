@@ -15,8 +15,6 @@ import {
   SkipBack,
   SkipForward,
   Spline,
-  Type,
-  ZoomIn,
 } from 'lucide-react';
 import { evaluateLayer, formatTimecode, getStageDimensions } from '../engine/animation';
 import {
@@ -25,9 +23,14 @@ import {
   exceedsTouchThreshold,
   type TouchPoint,
 } from '../engine/touchGestures';
-import type { Project, ShapeLayer, VectorPathData } from '../engine/types';
+import { getActiveCaption, getActiveWordIndex } from '../engine/captions';
+import type { CaptionBlock, LayerMotionPath, Project, ProjectCaptions, ShapeLayer, VectorPathData } from '../engine/types';
 import { DesignocreateRenderer } from '../renderer/sceneEngine';
+import { MotionPathOverlay } from './MotionPathOverlay';
+import { ObjectTransformOverlay, type ObjectTransformPatch } from './ObjectTransformOverlay';
+import { StickmanJointOverlay } from './StickmanJointOverlay';
 import { PenPathOverlay, type PenPathOverlayHandle } from './PenPathOverlay';
+import { StageContextMenu } from './StageContextMenu';
 
 export interface PreviewStageHandle {
   toggleGrid: () => void;
@@ -51,14 +54,29 @@ interface PreviewStageProps {
   onChangePenMode: (mode: 'none' | 'draw' | 'edit') => void;
   onFinishDrawPath: (worldPath: VectorPathData) => void;
   onUpdateLayerPath: (layerId: string, nextPath: VectorPathData, commit: boolean) => void;
+  editingMotionPath?: boolean;
+  onUpdateLayerMotionPath?: (layerId: string, patch: Partial<LayerMotionPath>, commit?: boolean) => void;
+  onExitMotionPathEdit?: () => void;
+  editingStickmanJoints?: boolean;
+  onUpdateStickmanPose?: (layerId: string, nextPose: import('../engine/types').StickmanPose) => void;
+  onExitStickmanJointEdit?: () => void;
   onSelectLayer: (layerId: string | null) => void;
   onDragLayerMove: (layerId: string, x: number, y: number, commit: boolean) => void;
+  onTransformLayer?: (layerId: string, patch: ObjectTransformPatch, commit: boolean) => void;
+  canPaste?: boolean;
+  onDuplicateLayer?: (layerId: string) => void;
+  onCopyLayer?: (layerId: string) => void;
+  onPasteLayer?: () => void;
+  onDeleteLayer?: (layerId: string) => void;
+  onOpenCrop?: (layerId: string) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onToggleLoop: () => void;
   onResetCamera: () => void;
   onEditSelectedText?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
+  showSafeAreas?: boolean;
+  onToggleSafeAreas?: () => void;
   captureThumbnailRef?: React.MutableRefObject<(() => string | null) | null>;
   getTooltip?: (label: string, shortcutId: string) => string;
 }
@@ -75,14 +93,29 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   onChangePenMode,
   onFinishDrawPath,
   onUpdateLayerPath,
+  editingMotionPath = false,
+  onUpdateLayerMotionPath,
+  onExitMotionPathEdit,
+  editingStickmanJoints = false,
+  onUpdateStickmanPose,
+  onExitStickmanJointEdit,
   onSelectLayer,
   onDragLayerMove,
+  onTransformLayer,
+  canPaste = false,
+  onDuplicateLayer,
+  onCopyLayer,
+  onPasteLayer,
+  onDeleteLayer,
+  onOpenCrop,
   onTogglePlay,
   onSeek,
   onToggleLoop,
   onResetCamera,
   onEditSelectedText,
   onFullscreenChange,
+  showSafeAreas = false,
+  onToggleSafeAreas,
   captureThumbnailRef,
   getTooltip,
 }, ref) => {
@@ -272,6 +305,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
     selectedLayerObj && selectedLayerObj.type === 'shape' && selectedLayerObj.content.shape === 'path'
       ? selectedLayerObj
       : null;
+  const activeCaption = getActiveCaption(project.captions, currentTime);
 
   const toggleFullscreen = () => {
     const el = stageWrapperRef.current;
@@ -370,6 +404,8 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Never initiate selection drag on right-click or middle-click.
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (stageContextMenu) setStageContextMenu(null);
     if (penMode !== 'none') return;
 
@@ -599,12 +635,14 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
           onContextMenu={(e) => {
             if (penMode !== 'none') return;
             e.preventDefault();
+            clearTouchLongPress();
+            dragStateRef.current = null;
             const hitLayerId =
               engineRef.current?.pickLayer(e.clientX, e.clientY, projectRef.current) ?? null;
             if (hitLayerId) onSelectLayerRef.current(hitLayerId);
             setStageContextMenu({ x: e.clientX, y: e.clientY, hitLayerId });
           }}
-          className={`relative rounded-lg overflow-hidden border border-[#23314C] shadow-2xl shadow-black/60 touch-none select-none ${
+          className={`relative overflow-visible touch-none select-none ${
             penMode === 'draw'
               ? 'cursor-crosshair'
               : penMode === 'edit'
@@ -616,111 +654,217 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
                     : 'cursor-pointer'
           }`}
         >
-          <div ref={canvasMountRef} data-testid="stage-canvas-mount" className="w-full h-full" />
+          <div className="relative w-full h-full rounded-lg overflow-hidden border border-[#23314C] shadow-2xl shadow-black/60">
+            <div ref={canvasMountRef} data-testid="stage-canvas-mount" className="w-full h-full" />
 
-          {project.layers.length === 0 && penMode === 'none' && !webglError && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
-              <div className="px-4 py-2.5 rounded-xl bg-[#0E1422]/80 border border-[#23314C] text-xs text-[#93A3BD]">
-                Empty canvas · Tap <span className="text-[#23E2B8] font-semibold">Add</span> to add text, shapes, paths, or media
+            {project.layers.length === 0 && penMode === 'none' && !webglError && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
+                <div className="px-4 py-2.5 rounded-xl bg-[#0E1422]/80 border border-[#23314C] text-xs text-[#93A3BD]">
+                  Empty canvas · Tap <span className="text-[#23E2B8] font-semibold">Add</span> to add text, shapes, paths, or media
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {penMode !== 'none' && !webglError && (
-            <PenPathOverlay
-              ref={penRef}
-              mode={penMode}
+            {penMode !== 'none' && !webglError && (
+              <PenPathOverlay
+                ref={penRef}
+                mode={penMode}
+                engine={engineInstance}
+                stageWidth={stageSize.width}
+                stageHeight={stageSize.height}
+                currentTime={currentTime}
+                editingLayer={editingPathLayer}
+                onFinishDraw={onFinishDrawPath}
+                onCancelDraw={() => onChangePenMode('none')}
+                onUpdateLayerPath={onUpdateLayerPath}
+                onExitEdit={() => onChangePenMode('none')}
+              />
+            )}
+
+            {penMode === 'none' &&
+              !webglError &&
+              selectedLayerObj &&
+              selectedLayerObj.motionPath &&
+              (selectedLayerObj.motionPath.enabled || editingMotionPath) &&
+              selectedLayerObj.motionPath.path.points.length >= 2 && (
+                <MotionPathOverlay
+                  engine={engineInstance}
+                  layer={selectedLayerObj}
+                  motionPath={selectedLayerObj.motionPath}
+                  currentTime={currentTime}
+                  stageWidth={stageSize.width}
+                  stageHeight={stageSize.height}
+                  interactive={Boolean(editingMotionPath && onUpdateLayerMotionPath)}
+                  onUpdateMotionPath={(patch, commit) =>
+                    onUpdateLayerMotionPath?.(selectedLayerObj.id, patch, commit)
+                  }
+                  onExitEdit={() => onExitMotionPathEdit?.()}
+                />
+              )}
+
+            {penMode === 'none' &&
+              !webglError &&
+              editingStickmanJoints &&
+              selectedLayerObj &&
+              selectedLayerObj.type === 'stickman' &&
+              onUpdateStickmanPose && (
+                <StickmanJointOverlay
+                  layer={selectedLayerObj}
+                  currentTime={currentTime}
+                  width={stageSize.width}
+                  height={stageSize.height}
+                  projectWorldPoint={(wx, wy, wz) =>
+                    engineInstance
+                      ? engineInstance.projectWorldToViewport(wx, wy, wz, stageSize.width, stageSize.height)
+                      : null
+                  }
+                  onUpdatePose={onUpdateStickmanPose}
+                  onExit={() => onExitStickmanJointEdit?.()}
+                />
+              )}
+
+            {/* Broadcast Safe Area Guides */}
+            {showSafeAreas && (
+              <div
+                data-testid="stage-safe-areas"
+                className="pointer-events-none absolute inset-0 z-10"
+              >
+                {/* 90% Action Safe */}
+                <div className="absolute inset-[5%] border border-dashed border-[#F59E22]/70 rounded-sm pointer-events-none">
+                  <span className="absolute top-1 left-1.5 text-[9px] font-mono font-medium text-[#F59E22] bg-[#0E1422]/85 px-1 py-0.5 rounded shadow">
+                    90% Action Safe
+                  </span>
+                </div>
+                {/* 80% Title Safe */}
+                <div className="absolute inset-[10%] border border-dashed border-[#38BDF8]/70 rounded-sm pointer-events-none">
+                  <span className="absolute top-1 left-1.5 text-[9px] font-mono font-medium text-[#38BDF8] bg-[#0E1422]/85 px-1 py-0.5 rounded shadow">
+                    80% Title Safe
+                  </span>
+                </div>
+                {/* Center Crosshairs */}
+                <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/15 -translate-x-1/2 pointer-events-none" />
+                <div className="absolute top-1/2 left-0 right-0 h-px bg-white/15 -translate-y-1/2 pointer-events-none" />
+              </div>
+            )}
+
+            {/* Live Synchronized Captions / Subtitles Overlay */}
+            {project.captions?.enabled && activeCaption && (
+              <div
+                data-testid="stage-caption-overlay"
+                className="pointer-events-none absolute left-0 right-0 flex justify-center px-4 z-20"
+                style={{
+                  bottom: `${project.captions.positionY ?? 14}%`,
+                }}
+              >
+                <div
+                  className="text-center font-bold tracking-wide transition-all max-w-[90%]"
+                  style={{
+                    fontSize: `${Math.max(14, Math.round((project.captions.fontSize ?? 28) * (stageSize.height / 540)))}px`,
+                    color: project.captions.color || '#FFFFFF',
+                    backgroundColor: project.captions.backgroundColor || 'rgba(9, 13, 22, 0.85)',
+                    padding: `${project.captions.backgroundPadding ?? 12}px 18px`,
+                    borderRadius: `${project.captions.borderRadius ?? 10}px`,
+                    textShadow:
+                      project.captions.stylePreset === 'clean'
+                        ? '0 2px 4px rgba(0,0,0,0.8), 0 0 10px rgba(0,0,0,0.5)'
+                        : project.captions.stylePreset === 'neon'
+                        ? '0 0 12px rgba(35, 226, 184, 0.7)'
+                        : undefined,
+                    WebkitTextStroke:
+                      project.captions.stylePreset === 'outline' ? '1.5px black' : undefined,
+                  }}
+                >
+                  {project.captions.highlightActiveWord
+                    ? activeCaption.text
+                        .trim()
+                        .split(/\s+/)
+                        .filter(Boolean)
+                        .map((w, idx) => {
+                          const isWordActive = idx === getActiveWordIndex(activeCaption, currentTime);
+                          return (
+                            <span
+                              key={idx}
+                              className={`inline-block mr-1.5 transition-colors ${
+                                isWordActive ? 'text-[#FDE047] scale-105 font-extrabold' : ''
+                              }`}
+                            >
+                              {w}
+                            </span>
+                          );
+                        })
+                    : activeCaption.text}
+                </div>
+              </div>
+            )}
+
+            {webglError && (
+              <div className="absolute inset-0 bg-[#0E1422] flex items-center justify-center p-6 text-center">
+                <div className="max-w-xs space-y-2">
+                  <p className="text-sm font-medium text-[#EEF2F7]">Preview unavailable</p>
+                  <p className="text-xs text-[#93A3BD]">{webglError}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {penMode === 'none' &&
+            !editingMotionPath &&
+            !editingStickmanJoints &&
+            stageTool === 'select' &&
+            !webglError &&
+            selectedLayerObj && (
+            <ObjectTransformOverlay
               engine={engineInstance}
+              layer={selectedLayerObj}
+              currentTime={currentTime}
               stageWidth={stageSize.width}
               stageHeight={stageSize.height}
-              currentTime={currentTime}
-              editingLayer={editingPathLayer}
-              onFinishDraw={onFinishDrawPath}
-              onCancelDraw={() => onChangePenMode('none')}
-              onUpdateLayerPath={onUpdateLayerPath}
-              onExitEdit={() => onChangePenMode('none')}
+              stageZoom={stageZoom}
+              panOffset={panOffset}
+              moveEnabled={moveOnScreen}
+              onTransform={(id, patch, commit) => {
+                if (onTransformLayer) {
+                  onTransformLayer(id, patch, commit);
+                } else if (typeof patch.x === 'number' && typeof patch.y === 'number') {
+                  onDragLayerMoveRef.current(id, patch.x, patch.y, commit);
+                }
+              }}
+              onRequestContextMenu={(cx, cy, layerId) => {
+                clearTouchLongPress();
+                dragStateRef.current = null;
+                setStageContextMenu({ x: cx, y: cy, hitLayerId: layerId });
+              }}
+              onEditText={onEditSelectedText}
             />
-          )}
-
-          {webglError && (
-            <div className="absolute inset-0 bg-[#0E1422] flex items-center justify-center p-6 text-center">
-              <div className="max-w-xs space-y-2">
-                <p className="text-sm font-medium text-[#EEF2F7]">Preview unavailable</p>
-                <p className="text-xs text-[#93A3BD]">{webglError}</p>
-              </div>
-            </div>
           )}
         </div>
 
-        {/* Stage Long-Press / Context Menu */}
+        {/* Stage Object & Canvas Context Menu */}
         {stageContextMenu && (
-          <div
-            role="menu"
-            data-testid="stage-context-menu"
-            style={{
-              left: `${Math.min(
-                typeof window !== 'undefined' ? window.innerWidth - 196 : stageContextMenu.x,
-                Math.max(12, stageContextMenu.x - 80),
-              )}px`,
-              top: `${Math.min(
-                typeof window !== 'undefined' ? window.innerHeight - 180 : stageContextMenu.y,
-                Math.max(12, stageContextMenu.y - 20),
-              )}px`,
+          <StageContextMenu
+            x={stageContextMenu.x}
+            y={stageContextMenu.y}
+            hitLayer={
+              stageContextMenu.hitLayerId
+                ? (project.layers.find((l) => l.id === stageContextMenu.hitLayerId) ?? null)
+                : null
+            }
+            canPaste={canPaste}
+            showGrid={showGrid}
+            onEditText={onEditSelectedText}
+            onCrop={onOpenCrop}
+            onDuplicate={onDuplicateLayer}
+            onCopy={onCopyLayer}
+            onPaste={onPasteLayer}
+            onDelete={onDeleteLayer}
+            onResetCamera={() => {
+              resetViewportTransform();
+              onResetCamera();
             }}
-            className="fixed z-50 w-44 rounded-xl bg-[#101829]/95 border border-[#23314C] shadow-2xl p-1.5 space-y-1 text-xs text-[#EEF2F7]"
-          >
-            {selectedLayerObj?.type === 'text' && onEditSelectedText && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setStageContextMenu(null);
-                  onEditSelectedText();
-                }}
-                className="w-full min-h-[36px] px-2.5 rounded-lg hover:bg-[#182338] flex items-center gap-2 text-left text-[#23E2B8]"
-              >
-                <Type className="w-3.5 h-3.5" />
-                <span>Edit Text</span>
-              </button>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setStageContextMenu(null);
-                resetViewportTransform();
-                onResetCamera();
-              }}
-              className="w-full min-h-[36px] px-2.5 rounded-lg hover:bg-[#182338] flex items-center gap-2 text-left"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-[#23E2B8]" />
-              <span>Reset Camera</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setStageContextMenu(null);
-                resetViewportTransform();
-              }}
-              className="w-full min-h-[36px] px-2.5 rounded-lg hover:bg-[#182338] flex items-center gap-2 text-left"
-            >
-              <ZoomIn className="w-3.5 h-3.5 text-[#93A3BD]" />
-              <span>Reset View Zoom</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setStageContextMenu(null);
-                setShowGrid((v) => !v);
-              }}
-              className="w-full min-h-[36px] px-2.5 rounded-lg hover:bg-[#182338] flex items-center gap-2 text-left"
-            >
-              <Grid3X3 className="w-3.5 h-3.5 text-[#93A3BD]" />
-              <span>{showGrid ? 'Hide Grid' : 'Show Grid'}</span>
-            </button>
-          </div>
+            onResetZoom={resetViewportTransform}
+            onToggleGrid={() => setShowGrid((v) => !v)}
+            onClose={() => setStageContextMenu(null)}
+          />
         )}
       </div>
 
