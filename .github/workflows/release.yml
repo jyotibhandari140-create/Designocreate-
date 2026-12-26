@@ -105,7 +105,12 @@ jobs:
 
       - name: Build Desktop Installer (${{ matrix.platform }})
         working-directory: desktop
-        run: ${{ matrix.build_cmd }}
+        shell: bash
+        run: |
+          if [ -z "${CSC_LINK//[[:space:]]/}" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+          fi
+          ${{ matrix.build_cmd }}
         env:
           # Optional code signing secrets (configured in GitHub Settings -> Secrets)
           CSC_LINK: ${{ secrets.CSC_LINK }}
