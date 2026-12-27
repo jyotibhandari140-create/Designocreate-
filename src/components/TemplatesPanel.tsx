@@ -127,7 +127,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({
   return (
     <div
       data-testid="templates-panel"
-      className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden relative"
+      className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden relative"
     >
       {/* Header */}
       {!hideHeader && (
@@ -184,7 +184,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({
       </div>
 
       {/* Template Grid */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll p-3 pb-6 space-y-3">
         {items.length === 0 ? (
           <div className="py-10 text-center text-xs text-[#93A3BD]">
             No templates match &ldquo;{query}&rdquo;.

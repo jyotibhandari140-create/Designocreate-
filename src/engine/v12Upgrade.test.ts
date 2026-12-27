@@ -301,3 +301,111 @@ test('applyAnimationActionToLayer supports optional motionBlur trail keyframes',
   });
   assert.ok((res.effectKeyframes?.motionBlur?.length ?? 0) >= 2);
 });
+
+test('Camera Moves speed scales timing (>1) and travel distance (<1) accurately', () => {
+  const base = makeCam({ z: 10.6, fov: 45 });
+  const fast = applyCameraMove(base, 'dollyZoom', 6, { direction: 'in', intensity: 1, speed: 2 });
+  const normal = applyCameraMove(base, 'dollyZoom', 6, { direction: 'in', intensity: 1, speed: 1 });
+  const slow = applyCameraMove(base, 'dollyZoom', 6, { direction: 'in', intensity: 1, speed: 0.5 });
+
+  assert.equal(fast.cameraMove?.endTime, 3);
+  assert.equal(normal.cameraMove?.endTime, 6);
+  assert.equal(slow.cameraMove?.endTime, 6);
+
+  const normalTravel = Math.abs(evaluateCamera(normal, 6).z - evaluateCamera(normal, 0).z);
+  const slowTravel = Math.abs(evaluateCamera(slow, 6).z - evaluateCamera(slow, 0).z);
+  assert.ok(slowTravel < normalTravel * 0.65, `Slow travel (${slowTravel}) should be less than normal (${normalTravel})`);
+});
+
+test('clearCameraMoveOnly restores pre-existing manual camera keyframes even across multiple moves', () => {
+  const base = makeCam({
+    z: 10.6,
+    keyframes: {
+      z: [
+        { id: 'mz1', time: 0, value: 12, easing: 'linear' },
+        { id: 'mz2', time: 6, value: 8, easing: 'linear' },
+      ],
+      fov: [
+        { id: 'mf1', time: 0, value: 42, easing: 'linear' },
+      ],
+    },
+  });
+  const m1 = applyCameraMove(base, 'dollyZoom', 6, { direction: 'in' });
+  const m2 = applyCameraMove(m1, 'slowRoll', 6, { direction: 'left' });
+  const cleared = clearCameraMoveOnly(m2);
+
+  assert.equal(cleared.cameraMove?.moveId, 'none');
+  assert.deepEqual(
+    cleared.keyframes.z?.map((k) => [k.time, k.value]),
+    [
+      [0, 12],
+      [6, 8],
+    ],
+  );
+  assert.deepEqual(
+    cleared.keyframes.fov?.map((k) => [k.time, k.value]),
+    [[0, 42]],
+  );
+  assert.equal(cleared.keyframes.roll, undefined);
+});
+
+test('Dolly Zoom and Parallax Orbit interpolate smoothly without segment stop-start pulsing and respect targetZ', () => {
+  const base = makeCam({ z: 12, targetZ: 2, fov: 45 });
+  const dz = applyCameraMove(base, 'dollyZoom', 6, { direction: 'in', intensity: 1, speed: 1 });
+  const dzSteps: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    const t = i * 0.5;
+    dzSteps.push(Math.abs(evaluateCamera(dz, t + 0.5).z - evaluateCamera(dz, t).z));
+  }
+  for (let i = 1; i < 6; i++) {
+    assert.ok(dzSteps[i] >= dzSteps[i - 1] - 0.001, `Dolly Zoom must smoothly accelerate in first half (${dzSteps.join(', ')})`);
+  }
+  for (let i = 6; i < dzSteps.length; i++) {
+    assert.ok(dzSteps[i] <= dzSteps[i - 1] + 0.001, `Dolly Zoom must smoothly decelerate in second half (${dzSteps.join(', ')})`);
+  }
+
+  const ratios = [0, 1.5, 3, 4.5, 6].map((t) => {
+    const c = evaluateCamera(dz, t);
+    return Math.tan((c.fov * Math.PI) / 360) * (c.z - c.targetZ);
+  });
+  for (const r of ratios) {
+    assert.ok(Math.abs(r - ratios[0]) < 0.25, `Dolly Zoom framing at targetZ should remain constant (${r} vs ${ratios[0]})`);
+  }
+
+  const po = applyCameraMove(makeCam({ x: 0, z: 10.6, targetX: 0, targetZ: 0 }), 'parallaxOrbit', 6, {
+    direction: 'right',
+  });
+  const poSteps: number[] = [];
+  for (let i = 0; i < 12; i++) {
+    const t = i * 0.5;
+    poSteps.push(evaluateCamera(po, t + 0.5).x - evaluateCamera(po, t).x);
+  }
+  assert.ok(poSteps.every((d) => d > 0), 'Parallax Orbit right moves monotonically +X');
+  for (let i = 1; i < 6; i++) {
+    assert.ok(poSteps[i] >= poSteps[i - 1] - 0.001, `Parallax Orbit must smoothly accelerate in first half (${poSteps.join(', ')})`);
+  }
+  for (let i = 6; i < poSteps.length; i++) {
+    assert.ok(poSteps[i] <= poSteps[i - 1] + 0.001, `Parallax Orbit must smoothly decelerate in second half (${poSteps.join(', ')})`);
+  }
+});
+
+test('directional Camera Moves produce distinct trajectories for supported directions', () => {
+  const base = makeCam({ x: 0, y: 0, z: 10.6, fov: 45 });
+  const lsIn = evaluateCamera(applyCameraMove(base, 'layerStack', 6, { direction: 'in' }), 0);
+  const lsOut = evaluateCamera(applyCameraMove(base, 'layerStack', 6, { direction: 'out' }), 0);
+  assert.ok(lsIn.z > lsOut.z, 'layerStack in starts farther than out');
+
+  const lsbUp = evaluateCamera(applyCameraMove(base, 'layerStackBelow', 6, { direction: 'up' }), 0);
+  const lsbDown = evaluateCamera(applyCameraMove(base, 'layerStackBelow', 6, { direction: 'down' }), 0);
+  assert.ok(lsbUp.y < lsbDown.y, 'layerStackBelow up starts lower than down');
+
+  const ldRight = evaluateCamera(applyCameraMove(base, 'layerDrift', 6, { direction: 'right' }), 0);
+  const ldUp = evaluateCamera(applyCameraMove(base, 'layerDrift', 6, { direction: 'up' }), 0);
+  assert.ok(ldRight.x < ldUp.x, 'layerDrift right sweeps X differently from vertical up');
+  assert.ok(ldUp.y < ldRight.y, 'layerDrift up starts lower on Y than horizontal right');
+
+  const cdLeft = evaluateCamera(applyCameraMove(base, 'creepAndDrift', 6, { direction: 'left' }), 0);
+  const cdDown = evaluateCamera(applyCameraMove(base, 'creepAndDrift', 6, { direction: 'down' }), 0);
+  assert.ok(cdLeft.x !== cdDown.x && cdLeft.y !== cdDown.y);
+});
+

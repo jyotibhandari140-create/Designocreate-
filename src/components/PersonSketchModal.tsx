@@ -236,7 +236,7 @@ export const PersonSketchModal: React.FC<PersonSketchModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [open, step, activeMode, editTarget, charUndoStack, photoUndoStack]);
 
   useEffect(() => {
     if (!previewPlaying || !open) return;
@@ -272,19 +272,15 @@ export const PersonSketchModal: React.FC<PersonSketchModalProps> = ({
   const handleUndoActive = () => {
     setPreviewPlaying(false);
     if (isEditingCharacter) {
-      setCharUndoStack((prev) => {
-        if (prev.length === 0) return prev;
-        const next = prev[prev.length - 1];
-        setCharacterPose(clonePose(next));
-        return prev.slice(0, -1);
-      });
+      if (charUndoStack.length === 0) return;
+      const next = charUndoStack[charUndoStack.length - 1];
+      setCharacterPose(clonePose(next));
+      setCharUndoStack((prev) => prev.slice(0, -1));
     } else {
-      setPhotoUndoStack((prev) => {
-        if (prev.length === 0) return prev;
-        const next = prev[prev.length - 1];
-        setPhotoPose(clonePose(next));
-        return prev.slice(0, -1);
-      });
+      if (photoUndoStack.length === 0) return;
+      const next = photoUndoStack[photoUndoStack.length - 1];
+      setPhotoPose(clonePose(next));
+      setPhotoUndoStack((prev) => prev.slice(0, -1));
     }
   };
 
@@ -728,7 +724,9 @@ export const PersonSketchModal: React.FC<PersonSketchModalProps> = ({
                 <span className="font-semibold text-[#CBD5E1]">Local Pose Engine: </span>
                 Uses <span className="font-mono text-[#23E2B8]">{POSE_DETECTION_INFO.library}</span>{' '}
                 ({POSE_DETECTION_INFO.model}) for body joint detection and a real-time 2D Moving
-                Least Squares mesh warp for editing the photo’s pose. {POSE_DETECTION_INFO.privacy}
+                Least Squares mesh warp for editing the photo’s pose.{' '}
+                {POSE_DETECTION_INFO.privacy} First-time WASM/model loading requires internet/CDN
+                access; a Manual Skeleton fallback works offline.
               </div>
             </div>
           </div>

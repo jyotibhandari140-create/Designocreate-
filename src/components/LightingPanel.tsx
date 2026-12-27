@@ -19,6 +19,7 @@ interface LightingPanelProps {
     commit?: boolean,
   ) => void;
   onToggleLightingKeyframe: (prop: LightingAnimatableProperty) => void;
+  onOpenShadows?: () => void;
 }
 
 export const LightingPanel: React.FC<LightingPanelProps> = ({
@@ -27,6 +28,7 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
   onUpdateLighting,
   onSetLightingKfValue,
   onToggleLightingKeyframe,
+  onOpenShadows,
 }) => {
   const cfg = evaluateLighting(lighting, currentTime);
 
@@ -369,16 +371,24 @@ export const LightingPanel: React.FC<LightingPanelProps> = ({
             </button>
           </div>
         </div>
-        {cfg.shadowEnabled && (
+        {cfg.shadowEnabled && !onOpenShadows && (
           <>
             {renderKfSlider('shadowIntensity', 'Shadow Opacity', 0, 100, 1, '%')}
-            {renderPlainSlider('Shadow Softness', cfg.shadowBlur, 0, 100, 1, '%', (v, commit) =>
-              onUpdateLighting({ shadowBlur: v, preset: 'custom' }, commit),
-            )}
-            {renderPlainSlider('Shadow Offset', cfg.shadowDistance, 0, 100, 1, '%', (v, commit) =>
-              onUpdateLighting({ shadowDistance: v, preset: 'custom' }, commit),
-            )}
+            {renderKfSlider('shadowBlur', 'Shadow Softness', 0, 100, 1, '%')}
+            {renderKfSlider('shadowDistance', 'Shadow Distance', 0, 100, 1, '%')}
+            {renderKfSlider('shadowAngle', 'Shadow Angle', 0, 360, 1, '°')}
+            {renderKfSlider('shadowSize', 'Shadow Size', 50, 200, 1, '%')}
           </>
+        )}
+        {onOpenShadows && (
+          <button
+            type="button"
+            data-testid="lighting-open-shadows-btn"
+            onClick={onOpenShadows}
+            className="w-full h-7 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/50 text-[10px] font-medium text-[#23E2B8] transition-colors"
+          >
+            Open Shadows Tab (Color, Angle, Size &amp; Blur)
+          </button>
         )}
       </div>
     </div>

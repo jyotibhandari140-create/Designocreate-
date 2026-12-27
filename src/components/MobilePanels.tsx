@@ -87,13 +87,17 @@ import { useVisualViewport } from '../hooks/useVisualViewport';
 import { moduleRegistry } from '../modules/registry';
 import { ActionsSection } from './ActionsSection';
 import { BackgroundControls } from './BackgroundControls';
+import { CameraMovesSection } from './CameraMovesSection';
 import { ColorAdjustmentPanel } from './ColorAdjustmentPanel';
 import { EffectsSection } from './EffectsSection';
 import { ExpandableTextEditor } from './ExpandableTextEditor';
 import { LightingPanel } from './LightingPanel';
 import { MotionPathSection } from './MotionPathSection';
-import { PeoplePanel } from './PeoplePanel';
+import { PeoplePanel, type AddCharacterPayload } from './PeoplePanel';
+import type { CharacterLibraryEntry } from '../engine/characters';
 import { PropertiesPanel, type SelectedKeyframeRef } from './PropertiesPanel';
+import type { ApplyCameraMoveOptions } from '../engine/cameraMoves';
+import type { CameraMoveId } from '../engine/types';
 import { TemplatesPanel, type TemplateApplyMode } from './TemplatesPanel';
 import { TextStyleSection } from './TextStyleSection';
 import { CaptionsPanel } from './CaptionsPanel';
@@ -242,6 +246,7 @@ interface MobilePanelsProps {
   onUpdateLayerContent: (layerId: string, patch: Record<string, unknown>, commit?: boolean) => void;
   onSetCameraPropValue: (prop: CameraAnimatableProperty, value: number) => void;
   onToggleCameraKeyframe: (prop: CameraAnimatableProperty) => void;
+  onApplyCameraMove?: (moveId: CameraMoveId, options?: ApplyCameraMoveOptions) => void;
   onApplyCameraPreset?: (presetId: string) => void;
   onResetCamera: () => void;
   lighting?: LightingConfig;
@@ -249,6 +254,7 @@ interface MobilePanelsProps {
   onSetEffectValue?: (layerId: string, prop: EffectAnimatableProperty, value: number, commit?: boolean) => void;
   onToggleEffectKeyframe?: (layerId: string, prop: EffectAnimatableProperty) => void;
   onUpdateEffects?: (layerId: string, patch: Partial<LayerEffects>, commit?: boolean) => void;
+  onRemoveEffectProp?: (layerId: string, prop: EffectAnimatableProperty) => void;
   onSetBlendMode?: (layerId: string, mode: NonNullable<Layer['blendMode']>) => void;
   onUpdateMotionPath?: (layerId: string, patch: Partial<LayerMotionPath> | null, commit?: boolean) => void;
   onToggleMotionPathProgressKf?: (layerId: string) => void;
@@ -259,6 +265,8 @@ interface MobilePanelsProps {
   onSeekTo?: (time: number) => void;
   onStartCreateSketch?: (photo?: { name: string; src: string; width: number; height: number }) => void;
   onAddBlankStickman?: () => void;
+  onAddCharacterToShot?: (payload: AddCharacterPayload) => void;
+  onAttachCharacterFiles?: (files: File[], targetEntry?: CharacterLibraryEntry) => void;
   onEditStickmanLayerJoints?: (layerId: string) => void;
   onApplyAction?: (
     layerId: string,
@@ -268,6 +276,7 @@ interface MobilePanelsProps {
       duration: number;
       intensity: number;
       easing: EasingType;
+      motionBlur?: boolean;
     },
   ) => void;
   onReverseLayerKeyframes?: (layerId: string) => void;
@@ -366,6 +375,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onUpdateLayerContent,
     onSetCameraPropValue,
     onToggleCameraKeyframe,
+    onApplyCameraMove,
     onApplyCameraPreset,
     onResetCamera,
     lighting,
@@ -373,6 +383,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onSetEffectValue,
     onToggleEffectKeyframe,
     onUpdateEffects,
+    onRemoveEffectProp,
     onSetBlendMode,
     onUpdateMotionPath,
     onToggleMotionPathProgressKf,
@@ -383,6 +394,8 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onSeekTo,
     onStartCreateSketch,
     onAddBlankStickman,
+    onAddCharacterToShot,
+    onAttachCharacterFiles,
     onEditStickmanLayerJoints,
     onApplyAction,
     onReverseLayerKeyframes,
@@ -543,9 +556,9 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
               ref={mobileBodyScrollRef}
               data-testid="mobile-panel-body"
               className={
-                activePanel === 'properties'
+                activePanel === 'properties' || activePanel === 'templates' || activePanel === 'people'
                   ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
-                  : 'flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y'
+                  : 'flex-1 min-h-0 overflow-y-auto dc-panel-scroll pb-6'
               }
             >
               {activePanel === 'add' && (
@@ -644,8 +657,11 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                             }
                             onSelectPanel(null);
                           }}
-                          className="min-h-[60px] p-1.5 rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] flex flex-col items-center justify-center gap-1 text-[10px] text-[#CBD5E1]"
+                          className="relative min-h-[60px] p-1.5 rounded-xl bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] flex flex-col items-center justify-center gap-1 text-[10px] text-[#CBD5E1]"
                         >
+                          <span className="absolute left-1 top-1 px-1 py-0.5 rounded bg-[#090D16]/85 border border-[#F59E22]/35 text-[7px] font-bold uppercase text-[#F59E22] leading-none pointer-events-none">
+                            2D
+                          </span>
                           <img
                             src={objectSvgToDataUrl(item.svg)}
                             alt={item.name}
@@ -940,6 +956,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                   <PeoplePanel
                     hideHeader
                     stickmanLayers={layers.filter((l): l is StickmanLayer => l.type === 'stickman')}
+                    assets={assets}
                     selectedLayerId={selectedLayerId}
                     onStartCreateSketch={(photo) => {
                       onSelectPanel(null);
@@ -949,6 +966,11 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                       onAddBlankStickman?.();
                       onSelectPanel(null);
                     }}
+                    onAddCharacterToShot={(payload) => {
+                      onAddCharacterToShot?.(payload);
+                      onSelectPanel(null);
+                    }}
+                    onAttachCharacterFiles={onAttachCharacterFiles}
                     onSelectLayer={(id) => {
                       onSelectLayer(id);
                       onSelectPanel('properties');
@@ -1060,6 +1082,15 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     </button>
                   </div>
 
+                  {onApplyCameraMove && (
+                    <CameraMovesSection
+                      camera={camera}
+                      duration={duration}
+                      onApplyCameraMove={onApplyCameraMove}
+                      compact
+                    />
+                  )}
+
                   {onApplyCameraPreset && (
                     <div className="grid grid-cols-3 gap-1.5">
                       {CAMERA_MOTION_PRESETS.map((preset) => (
@@ -1081,11 +1112,17 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                         ['x', -8, 8, 0.1, '', 0],
                         ['y', -6, 6, 0.1, '', 0],
                         ['z', 3, 24, 0.1, '', 10.6],
+                        ['rotX', -65, 65, 0.5, '°', 0],
+                        ['rotY', -65, 65, 0.5, '°', 0],
+                        ['roll', -180, 180, 0.5, '°', 0],
+                        ['zoom', 25, 400, 1, '%', 100],
+                        ['fov', 18, 95, 1, '°', 45],
+                        ['perspective', 10, 200, 1, '%', 100],
                         ['targetX', -5, 5, 0.1, '', 0],
                         ['targetY', -5, 5, 0.1, '', 0],
                         ['targetZ', -6, 6, 0.1, '', 0],
-                        ['fov', 22, 80, 1, '°', 45],
-                        ['roll', -45, 45, 0.5, '°', 0],
+                        ['focusDistance', 1, 30, 0.1, '', 10.6],
+                        ['focusBlur', 0, 100, 1, '%', 0],
                         ['shake', 0, 100, 1, '%', 0],
                       ] as const
                     ).map(([prop, min, max, step, unit, def]) => {
@@ -1290,6 +1327,11 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                             onUpdateEffects(selectedLayer.id, patch, commit)
                           }
                           onSetBlendMode={(bm) => onSetBlendMode?.(selectedLayer.id, bm)}
+                          onRemoveEffectProp={
+                            onRemoveEffectProp
+                              ? (prop) => onRemoveEffectProp(selectedLayer.id, prop)
+                              : undefined
+                          }
                         />
                       ) : (
                         <ColorAdjustmentPanel
@@ -1511,6 +1553,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     onSetEffectValue={onSetEffectValue}
                     onToggleEffectKeyframe={onToggleEffectKeyframe}
                     onUpdateEffects={onUpdateEffects}
+                    onRemoveEffectProp={onRemoveEffectProp}
                     onSetBlendMode={onSetBlendMode}
                     onUpdateMotionPath={onUpdateMotionPath}
                     onToggleMotionPathProgressKf={onToggleMotionPathProgressKf}
@@ -1528,6 +1571,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     onToggleLightingKeyframe={onToggleLightingKeyframe}
                     onSetCameraPropValue={onSetCameraPropValue}
                     onToggleCameraKeyframe={onToggleCameraKeyframe}
+                    onApplyCameraMove={onApplyCameraMove}
                     onApplyCameraPreset={onApplyCameraPreset}
                     onResetCamera={onResetCamera}
                     onUpdateKeyframeEasing={onUpdateKeyframeEasing}

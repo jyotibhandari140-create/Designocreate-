@@ -81,6 +81,9 @@ export const DEFAULT_LIGHTING_CONFIG: LightingConfig = {
   shadowIntensity: 48,
   shadowBlur: 35,
   shadowDistance: 45,
+  shadowAngle: 135,
+  shadowSize: 100,
+  useCustomShadowAngle: true,
   shadowColor: '#050811',
   keyframes: {},
 };
@@ -272,7 +275,7 @@ export function updateKeyframePoint(
   );
 }
 
-export function evaluateLayerEffects(layer: Layer, time: number): LayerEffects {
+export function evaluateLayerEffects(layer: Layer, time: number): Required<LayerEffects> {
   const base = layer.effects ?? {};
   const kf = layer.effectKeyframes ?? {};
   return {
@@ -406,12 +409,13 @@ export function hasActiveLayerEffects(effects: LayerEffects): boolean {
   );
 }
 
-export function evaluateLighting(lighting: LightingConfig | undefined, time: number): LightingConfig {
+export function evaluateLighting(lighting: LightingConfig | undefined, time: number): Required<LightingConfig> {
   const base = lighting ?? DEFAULT_LIGHTING_CONFIG;
   const kf = base.keyframes ?? {};
   return {
     ...DEFAULT_LIGHTING_CONFIG,
     ...base,
+    keyframes: kf,
     enabled: base.enabled !== false,
     exposure: clamp(evaluateTrack(kf.exposure, time, base.exposure ?? 1.0), 0.4, 2.2),
     ambientIntensity: clamp(
@@ -442,9 +446,76 @@ export function evaluateLighting(lighting: LightingConfig | undefined, time: num
       0,
       100,
     ),
-    shadowBlur: clamp(base.shadowBlur ?? DEFAULT_LIGHTING_CONFIG.shadowBlur ?? 35, 0, 100),
-    shadowDistance: clamp(base.shadowDistance ?? DEFAULT_LIGHTING_CONFIG.shadowDistance ?? 45, 0, 100),
+    shadowBlur: clamp(
+      evaluateTrack(kf.shadowBlur, time, base.shadowBlur ?? DEFAULT_LIGHTING_CONFIG.shadowBlur ?? 35),
+      0,
+      100,
+    ),
+    shadowDistance: clamp(
+      evaluateTrack(
+        kf.shadowDistance,
+        time,
+        base.shadowDistance ?? DEFAULT_LIGHTING_CONFIG.shadowDistance ?? 45,
+      ),
+      0,
+      100,
+    ),
+    shadowAngle: clamp(
+      evaluateTrack(
+        kf.shadowAngle,
+        time,
+        base.shadowAngle ?? DEFAULT_LIGHTING_CONFIG.shadowAngle ?? 135,
+      ),
+      0,
+      360,
+    ),
+    shadowSize: clamp(
+      evaluateTrack(
+        kf.shadowSize,
+        time,
+        base.shadowSize ?? DEFAULT_LIGHTING_CONFIG.shadowSize ?? 100,
+      ),
+      50,
+      200,
+    ),
+    useCustomShadowAngle:
+      base.useCustomShadowAngle ?? DEFAULT_LIGHTING_CONFIG.useCustomShadowAngle ?? true,
     shadowColor: base.shadowColor || DEFAULT_LIGHTING_CONFIG.shadowColor || '#050811',
+  };
+}
+
+/**
+ * Pure helper computing world-space XY offset and scale multiplier for cast shadows.
+ * Shared between the Three.js scene renderer and unit tests.
+ */
+export function computeShadowOffset(
+  lighting: Pick<
+    Required<LightingConfig>,
+    'shadowDistance' | 'shadowAngle' | 'shadowSize' | 'useCustomShadowAngle'
+  >,
+  keyDirX: number,
+  keyDirY: number,
+  layerZ: number,
+): { offsetX: number; offsetY: number; scaleMul: number } {
+  const distScale =
+    ((lighting.shadowDistance ?? 45) / 100) * Math.max(0.25, 0.55 + (layerZ + 2) * 0.14) * 1.45;
+  let dirX = -keyDirX;
+  let dirY = -keyDirY;
+  if (lighting.useCustomShadowAngle) {
+    // 0 deg = right (+X), 90 deg = down (-Y), 180 deg = left (-X), 270 deg = up (+Y)
+    const rad = ((lighting.shadowAngle ?? 135) * Math.PI) / 180;
+    dirX = Math.cos(rad);
+    dirY = -Math.sin(rad);
+  } else if (Math.hypot(dirX, dirY) < 0.001) {
+    // Fallback to lower-right when key light is straight-on
+    dirX = -0.707;
+    dirY = -0.707;
+  }
+  const scaleMul = Math.max(0.5, Math.min(2.0, (lighting.shadowSize ?? 100) / 100)) * 1.02;
+  return {
+    offsetX: dirX * distScale,
+    offsetY: dirY * distScale,
+    scaleMul,
   };
 }
 

@@ -28,8 +28,13 @@ import {
 } from 'lucide-react';
 import {
   OBJECT_CATEGORIES,
+  addCustomObject,
   filterObjectsCatalog,
+  getObjectAssetLabel,
+  loadCustomObjects,
   objectSvgToDataUrl,
+  removeCustomObject,
+  saveCustomObjects,
   type DesignObjectItem,
   type ObjectCategory,
   type ObjectSource,
@@ -115,6 +120,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   const [objectCategory, setObjectCategory] = useState<ObjectCategory>('all');
   const [objectSource, setObjectSource] = useState<ObjectSource>('default');
   const [pictureSize, setPictureSize] = useState<'small' | 'big'>('small');
+  const [customObjects, setCustomObjects] = useState<DesignObjectItem[]>(() => loadCustomObjects());
   const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const customObjectInputRef = useRef<HTMLInputElement>(null);
@@ -136,7 +142,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
       )
     : allShapes;
 
-  const filteredObjects = filterObjectsCatalog(search, objectCategory, objectSource);
+  const filteredObjects = filterObjectsCatalog(search, objectCategory, objectSource, customObjects);
   const inShotLayers = layers.filter(
     (l) => l.type === 'image' || l.type === 'shape' || l.type === 'composition',
   );
@@ -179,7 +185,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
 
   const handleCustomObjectUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file && onAddDesignObject) {
+    if (file) {
       const reader = new FileReader();
       reader.onload = () => {
         const result = reader.result as string;
@@ -187,19 +193,34 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
           id: `custom-${Date.now()}`,
           name: file.name.replace(/\.[^/.]+$/, ''),
           category: 'elements',
-          tags: ['custom', 'user', 'uploaded'],
-          description: 'Custom user-imported design object',
+          tags: ['custom', 'user', 'uploaded', '2d'],
+          description: 'Custom user-imported 2D object (saved in My Objects)',
           source: 'my-objects',
+          isCustom: true,
+          assetKind: '2d-image',
           svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="512" height="512"><image href="${result}" width="120" height="120" preserveAspectRatio="xMidYMid meet"/></svg>`,
           worldWidth: 3.0,
           worldHeight: 3.0,
           accent: '#23E2B8',
         };
-        onAddDesignObject(customItem);
+        setCustomObjects((prev) => {
+          const next = addCustomObject(prev, customItem);
+          saveCustomObjects(next);
+          return next;
+        });
+        onAddDesignObject?.(customItem);
       };
       reader.readAsDataURL(file);
       e.target.value = '';
     }
+  };
+
+  const handleRemoveCustomObject = (id: string) => {
+    setCustomObjects((prev) => {
+      const next = removeCustomObject(prev, id);
+      saveCustomObjects(next);
+      return next;
+    });
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -229,7 +250,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
       }}
       onDragLeave={() => setIsDragOver(false)}
       onDrop={handleDrop}
-      className={`h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] select-none overflow-hidden relative ${
+      className={`h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] select-none overflow-hidden relative ${
         isDragOver ? 'ring-2 ring-inset ring-[#23E2B8]' : ''
       }`}
     >
@@ -290,51 +311,54 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
               />
             </div>
 
-            {/* Objects Source Tubs & Controls */}
-            <div className="flex items-center justify-between text-[11px]">
-              <div className="flex items-center gap-1">
+            {/* Objects Source Tabs & Controls */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1">
                 {(['default', 'my-objects', 'higgsfield', 'in-shot'] as ObjectSource[]).map((src) => {
                   const active = objectSource === src;
                   const label =
                     src === 'default'
                       ? 'Default'
                       : src === 'my-objects'
-                      ? 'My Objects'
+                      ? `My Objects${customObjects.length ? ` (${customObjects.length})` : ''}`
                       : src === 'higgsfield'
                       ? 'Higgsfield'
-                      : 'In This Shot';
+                      : `In This Shot (${inShotLayers.length})`;
                   return (
                     <button
                       key={src}
                       type="button"
+                      data-testid={`object-source-${src}`}
+                      aria-pressed={active}
                       onClick={() => setObjectSource(src)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors ${
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/60'
-                          : 'text-[#93A3BD] hover:text-[#EEF2F7] bg-[#121A2B]'
+                          : 'text-[#93A3BD] hover:text-[#EEF2F7] bg-[#121A2B] border border-transparent'
                       }`}
                     >
                       {label}
-                      {src === 'in-shot' && ` (${inShotLayers.length})`}
                     </button>
                   );
                 })}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center justify-between gap-1.5">
                 <button
                   type="button"
+                  data-testid="object-size-toggle"
                   onClick={() => setPictureSize(pictureSize === 'small' ? 'big' : 'small')}
                   title="Toggle Small / Big picture size"
-                  className="h-6 px-1.5 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] text-[#93A3BD] hover:text-[#EEF2F7] inline-flex items-center gap-1"
+                  className="h-6 px-2 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] text-[#93A3BD] hover:text-[#EEF2F7] inline-flex items-center gap-1"
                 >
                   {pictureSize === 'small' ? <Grid className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
                   <span>{pictureSize === 'small' ? 'Small' : 'Big'}</span>
                 </button>
                 <button
                   type="button"
+                  data-testid="object-add-own-btn"
                   onClick={() => customObjectInputRef.current?.click()}
-                  title="Add Your Own custom object or graphic"
+                  title="Add Your Own custom object (saves to My Objects)"
                   className="h-6 px-2 rounded bg-[#182338] hover:bg-[#1F2D47] border border-[#23314C] text-[10px] font-medium text-[#23E2B8] inline-flex items-center gap-1"
                 >
                   <Plus className="w-3 h-3" />
@@ -342,6 +366,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                 </button>
                 <input
                   ref={customObjectInputRef}
+                  data-testid="object-add-own-input"
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/svg+xml"
                   onChange={handleCustomObjectUpload}
@@ -360,7 +385,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
       )}
 
       {tab === 'media' ? (
-        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6 space-y-5">
           {/* Quick Layer Creation */}
           {showCreateSection && objectSource !== 'in-shot' && (
             <section className="space-y-2">
@@ -430,27 +455,34 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
               </span>
             </div>
 
-            {objectSource !== 'in-shot' && (
-              <div className="flex flex-wrap items-center gap-1 pb-0.5">
-                {OBJECT_CATEGORIES.map((cat) => {
-                  const active = objectCategory === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      data-testid={`object-cat-${cat.id}`}
-                      aria-pressed={active}
-                      onClick={() => setObjectCategory(cat.id)}
-                      className={`shrink-0 h-6 px-2 rounded-md text-[10px] font-medium border transition-colors ${
-                        active
-                          ? 'bg-[#182338] border-[#23E2B8]/70 text-[#23E2B8]'
-                          : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
-                      }`}
-                    >
-                      {cat.label}
-                    </button>
-                  );
-                })}
+            {objectSource !== 'in-shot' && objectSource !== 'my-objects' && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1 pb-0.5">
+                  {OBJECT_CATEGORIES.map((cat) => {
+                    const active = objectCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        data-testid={`object-cat-${cat.id}`}
+                        aria-pressed={active}
+                        onClick={() => setObjectCategory(cat.id)}
+                        className={`shrink-0 h-6 px-2 rounded-md text-[10px] font-medium border transition-colors ${
+                          active
+                            ? 'bg-[#182338] border-[#23E2B8]/70 text-[#23E2B8]'
+                            : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(objectCategory === '3d' || objectSource === 'higgsfield') && (
+                  <p className="text-[9.5px] leading-snug text-[#8194B2] bg-[#0B101C] border border-[#1E2B44] rounded-md px-2 py-1">
+                    2D shaded vector illustrations placed in 2.5D depth space (no .glb 3D mesh files bundled).
+                  </p>
+                )}
               </div>
             )}
 
@@ -510,8 +542,27 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                         {item.name}
                       </span>
                     </button>
+                    <span
+                      title="Flat 2D vector/image asset placed in 2.5D depth space"
+                      className="absolute left-1 top-1 px-1 py-0.5 rounded bg-[#090D16]/85 border border-[#F59E22]/35 text-[8px] font-bold uppercase text-[#F59E22] leading-none pointer-events-none"
+                    >
+                      {getObjectAssetLabel(item)}
+                    </span>
+                    {item.isCustom && (
+                      <button
+                        type="button"
+                        data-testid={`object-delete-${item.id}`}
+                        onClick={() => handleRemoveCustomObject(item.id)}
+                        title={`Remove ${item.name} from My Objects`}
+                        aria-label={`Remove ${item.name} from My Objects`}
+                        className="absolute left-1 bottom-1 w-4 h-4 rounded bg-[#090D16]/85 border border-[#23314C] text-[#93A3BD] hover:text-[#EF4444] flex items-center justify-center"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
+                      data-testid={`object-add-${item.id}`}
                       onClick={() => {
                         if (onAddDesignObject) {
                           onAddDesignObject(item);
@@ -529,7 +580,9 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
               </div>
             ) : (
               <p className="py-4 text-[11px] text-[#64748B] text-center">
-                No objects match in {OBJECT_CATEGORIES.find((c) => c.id === objectCategory)?.label}.
+                {objectSource === 'my-objects'
+                  ? 'No saved custom objects yet. Click "Add Your Own" above to import and save one.'
+                  : `No objects match in ${OBJECT_CATEGORIES.find((c) => c.id === objectCategory)?.label}.`}
               </p>
             )}
 
@@ -639,7 +692,7 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
           )}
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
+        <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-2 py-2 pb-6 space-y-1">
           {((selectedLayerIds?.length ?? 0) >= 2 ||
             layers.some((l) => l.groupId && (l.id === selectedLayerId || selectedLayerIds?.includes(l.id)))) &&
             (onGroupSelected || onUngroupSelected) && (

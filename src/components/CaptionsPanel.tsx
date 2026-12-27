@@ -373,7 +373,7 @@ export const CaptionsPanel: React.FC<CaptionsPanelProps> = ({
             </p>
           </div>
         ) : (
-          <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+          <div className="space-y-2">
             {blocks.map((b, idx) => {
               const isCurrent = currentTime >= b.startTime && currentTime <= b.endTime;
               return (

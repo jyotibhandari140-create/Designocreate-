@@ -3,6 +3,7 @@ import {
   Camera,
   Compass,
   Diamond,
+  Eclipse,
   Eye,
   EyeOff,
   Layers,
@@ -66,15 +67,19 @@ import {
 } from '../engine/types';
 import { moduleRegistry } from '../modules/registry';
 import { ActionsSection } from './ActionsSection';
+import { CameraMovesSection } from './CameraMovesSection';
 import { ColorAdjustmentPanel } from './ColorAdjustmentPanel';
 import { EffectsSection } from './EffectsSection';
 import { LightingPanel } from './LightingPanel';
 import { MaskPanel } from './MaskPanel';
 import { MotionPathSection } from './MotionPathSection';
 import { PlacePanel } from './PlacePanel';
+import { ShadowsPanel } from './ShadowsPanel';
 import { StickmanControls } from './StickmanControls';
 import { TextStyleSection } from './TextStyleSection';
 import { TransitionsPanel } from './TransitionsPanel';
+import type { ApplyCameraMoveOptions } from '../engine/cameraMoves';
+import type { CameraMoveId } from '../engine/types';
 
 export interface SelectedKeyframeRef {
   target: 'layer' | 'camera';
@@ -90,7 +95,7 @@ interface PropertiesPanelProps {
   fps?: number;
   currentTime: number;
   selectedKeyframe: SelectedKeyframeRef | null;
-  defaultTab?: 'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust';
+  defaultTab?: 'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust' | 'shadows';
   lighting?: LightingConfig;
   background?: ProjectBackground;
   assets?: ProjectAsset[];
@@ -131,6 +136,7 @@ interface PropertiesPanelProps {
   onSetEffectValue?: (layerId: string, prop: EffectAnimatableProperty, value: number, commit?: boolean) => void;
   onToggleEffectKeyframe?: (layerId: string, prop: EffectAnimatableProperty) => void;
   onUpdateEffects?: (layerId: string, patch: Partial<LayerEffects>, commit?: boolean) => void;
+  onRemoveEffectProp?: (layerId: string, prop: EffectAnimatableProperty) => void;
   onSetBlendMode?: (layerId: string, mode: NonNullable<Layer['blendMode']>) => void;
   onUpdateMotionPath?: (layerId: string, patch: Partial<LayerMotionPath> | null, commit?: boolean) => void;
   onToggleMotionPathProgressKf?: (layerId: string) => void;
@@ -144,6 +150,7 @@ interface PropertiesPanelProps {
       duration: number;
       intensity: number;
       easing: EasingType;
+      motionBlur?: boolean;
     },
   ) => void;
   onReverseLayerKeyframes?: (layerId: string) => void;
@@ -154,6 +161,7 @@ interface PropertiesPanelProps {
   onToggleLightingKeyframe?: (prop: LightingAnimatableProperty) => void;
   onSetCameraPropValue: (prop: CameraAnimatableProperty, value: number) => void;
   onToggleCameraKeyframe: (prop: CameraAnimatableProperty) => void;
+  onApplyCameraMove?: (moveId: CameraMoveId, options?: ApplyCameraMoveOptions) => void;
   onApplyCameraPreset?: (presetId: string) => void;
   onResetCamera: () => void;
   onUpdateKeyframeEasing: (ref: SelectedKeyframeRef, easing: EasingType, bezier?: BezierTuple) => void;
@@ -285,6 +293,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onSetEffectValue,
   onToggleEffectKeyframe,
   onUpdateEffects,
+  onRemoveEffectProp,
   onSetBlendMode,
   onUpdateMotionPath,
   onToggleMotionPathProgressKf,
@@ -299,6 +308,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onToggleLightingKeyframe,
   onSetCameraPropValue,
   onToggleCameraKeyframe,
+  onApplyCameraMove,
   onApplyCameraPreset,
   onResetCamera,
   onUpdateKeyframeEasing,
@@ -328,7 +338,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onPreviewTransition,
 }) => {
   const [tab, setTab] = useState<
-    'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust'
+    'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust' | 'shadows'
   >(defaultTab ?? 'layer');
   const [fxSubTab, setFxSubTab] = useState<'effects' | 'color'>('effects');
   const shapes = moduleRegistry.getByKind('shape');
@@ -377,44 +387,102 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       data-testid="properties-inspector"
       className="h-full min-h-0 flex-1 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
     >
-      <div className="px-2 pt-2 pb-1.5 border-b border-[#23314C] shrink-0">
-        <div className="grid grid-cols-3 gap-0.5 p-0.5 bg-[#090D16] rounded-lg border border-[#23314C]">
-          {(
-            [
-              { id: 'layer', label: 'Layer', icon: Sliders },
-              { id: 'items', label: 'Items', icon: Layers },
-              { id: 'camera', label: 'Cam', icon: Camera },
-              { id: 'place', label: 'Place', icon: Compass },
-              { id: 'adjust', label: 'Adjust', icon: Settings2 },
-              { id: 'light', label: 'Light', icon: Sun },
-              { id: 'fx', label: 'FX', icon: Sparkles },
-              { id: 'trans', label: 'Trans', icon: Shuffle },
-              { id: 'mask', label: 'Mask', icon: Scissors },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              data-testid={`prop-tab-${id}`}
-              onClick={() => setTab(id)}
-              aria-pressed={tab === id}
-              className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-1 transition-colors ${
-                tab === id
-                  ? 'bg-[#182338] text-[#23E2B8]'
-                  : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-              }`}
-            >
-              <Icon className="w-3 h-3 shrink-0" />
-              <span className="truncate">{label}</span>
-            </button>
-          ))}
+      <div className="px-2 pt-2 pb-1.5 border-b border-[#23314C] shrink-0 space-y-1">
+        {/* Primary 7 Dedicated Tabs: Layer, Camera, Place, Adjust, Effects, Transitions, Masks */}
+        <div
+          role="tablist"
+          aria-label="Properties sections"
+          className="space-y-0.5 p-0.5 bg-[#090D16] rounded-lg border border-[#23314C]"
+        >
+          <div className="grid grid-cols-4 gap-0.5">
+            {(
+              [
+                { id: 'layer', label: 'Layer', icon: Sliders },
+                { id: 'camera', label: 'Camera', icon: Camera },
+                { id: 'place', label: 'Place', icon: Compass },
+                { id: 'adjust', label: 'Adjust', icon: Settings2 },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                data-testid={`prop-tab-${id}`}
+                onClick={() => setTab(id)}
+                aria-selected={tab === id}
+                title={label}
+                className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
+                  tab === id
+                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
+                    : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#11192A]'
+                }`}
+              >
+                <Icon className="w-3 h-3 shrink-0 hidden sm:inline" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-0.5">
+            {(
+              [
+                { id: 'fx', label: 'Effects', icon: Sparkles },
+                { id: 'trans', label: 'Transitions', icon: Shuffle },
+                { id: 'mask', label: 'Masks', icon: Scissors },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                data-testid={`prop-tab-${id}`}
+                onClick={() => setTab(id)}
+                aria-selected={tab === id}
+                title={label}
+                className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                  tab === id
+                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
+                    : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#11192A]'
+                }`}
+              >
+                <Icon className="w-3 h-3 shrink-0" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-0.5 pt-0.5 border-t border-[#1C2740]">
+            {(
+              [
+                { id: 'items', label: 'Items', icon: Layers },
+                { id: 'shadows', label: 'Shadows', icon: Eclipse },
+                { id: 'light', label: 'Light', icon: Sun },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                data-testid={`prop-tab-${id}`}
+                onClick={() => setTab(id)}
+                aria-selected={tab === id}
+                title={label}
+                className={`h-6 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                  tab === id
+                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
+                    : 'text-[#8194B2] hover:text-[#EEF2F7] hover:bg-[#11192A]'
+                }`}
+              >
+                <Icon className="w-3 h-3 shrink-0" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       <div
         ref={scrollBodyRef}
         data-testid="properties-scroll-body"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-3 py-3 pb-10 space-y-5"
+        className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-10 space-y-5"
       >
 
         {tab === 'trans' ? (
@@ -583,7 +651,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                       onClick={() => setTab('fx')}
                       className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] transition-colors"
                     >
-                      FX &amp; Color
+                      Effects
                     </button>
                   )}
                   {layer.type !== 'audio' && (
@@ -886,6 +954,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               )}
             </div>
           </section>
+        ) : tab === 'shadows' ? (
+          <ShadowsPanel
+            lighting={lighting}
+            currentTime={currentTime}
+            onUpdateLighting={(patch, commit) => onUpdateLighting?.(patch, commit)}
+            onSetLightingKfValue={(prop, value, commit) =>
+              onSetLightingKfValue?.(prop, value, commit)
+            }
+            onToggleLightingKeyframe={(prop) => onToggleLightingKeyframe?.(prop)}
+          />
         ) : tab === 'light' ? (
           <LightingPanel
             lighting={lighting}
@@ -895,6 +973,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               onSetLightingKfValue?.(prop, value, commit)
             }
             onToggleLightingKeyframe={(prop) => onToggleLightingKeyframe?.(prop)}
+            onOpenShadows={() => setTab('shadows')}
           />
         ) : tab === 'fx' ? (
           !layer || layer.type === 'audio' ? (
@@ -905,7 +984,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               </p>
             </div>
           ) : (
-            <div className="space-y-3">
+            <div data-testid="prop-section-effects" className="space-y-3">
               <div
                 role="tablist"
                 aria-label="FX and Color tools"
@@ -950,6 +1029,11 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   onToggleEffectKeyframe={(prop) => onToggleEffectKeyframe?.(layer.id, prop)}
                   onUpdateEffects={(patch, commit) => onUpdateEffects?.(layer.id, patch, commit)}
                   onSetBlendMode={(bm) => onSetBlendMode?.(layer.id, bm)}
+                  onRemoveEffectProp={
+                    onRemoveEffectProp
+                      ? (prop) => onRemoveEffectProp(layer.id, prop)
+                      : undefined
+                  }
                 />
               ) : (
                 <ColorAdjustmentPanel
@@ -965,7 +1049,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             </div>
           )
         ) : tab === 'camera' ? (
-          <section className="space-y-3.5">
+          <section data-testid="prop-section-camera" className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-semibold text-[#93A3BD]">2.5D Camera</h2>
               <button
@@ -979,9 +1063,17 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               </button>
             </div>
 
+            {onApplyCameraMove && (
+              <CameraMovesSection
+                camera={camera}
+                duration={duration}
+                onApplyCameraMove={onApplyCameraMove}
+              />
+            )}
+
             {onApplyCameraPreset && (
               <div className="space-y-1.5">
-                <span className="text-[11px] text-[#93A3BD]">Camera Motion Presets</span>
+                <span className="text-[11px] text-[#93A3BD]">Quick Presets</span>
                 <div className="grid grid-cols-3 gap-1.5">
                   {CAMERA_MOTION_PRESETS.map((preset) => (
                     <button
@@ -998,123 +1090,218 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               </div>
             )}
 
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.x}
-              value={evaluatedCam.x}
-              min={-8}
-              max={8}
-              step={0.1}
-              unit=""
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.x?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.x, currentTime))}
-              onChange={(v) => onSetCameraPropValue('x', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('x')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.y}
-              value={evaluatedCam.y}
-              min={-6}
-              max={6}
-              step={0.1}
-              unit=""
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.y?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.y, currentTime))}
-              onChange={(v) => onSetCameraPropValue('y', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('y')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.z}
-              value={evaluatedCam.z}
-              min={3}
-              max={24}
-              step={0.1}
-              unit=""
-              defaultValue={10.6}
-              hasKeyframes={Boolean(camera.keyframes.z?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.z, currentTime))}
-              onChange={(v) => onSetCameraPropValue('z', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('z')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.targetX}
-              value={evaluatedCam.targetX}
-              min={-5}
-              max={5}
-              step={0.1}
-              unit=""
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.targetX?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetX, currentTime))}
-              onChange={(v) => onSetCameraPropValue('targetX', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('targetX')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.targetY}
-              value={evaluatedCam.targetY}
-              min={-5}
-              max={5}
-              step={0.1}
-              unit=""
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.targetY?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetY, currentTime))}
-              onChange={(v) => onSetCameraPropValue('targetY', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('targetY')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.targetZ}
-              value={evaluatedCam.targetZ}
-              min={-6}
-              max={6}
-              step={0.1}
-              unit=""
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.targetZ?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetZ, currentTime))}
-              onChange={(v) => onSetCameraPropValue('targetZ', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('targetZ')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.fov}
-              value={evaluatedCam.fov}
-              min={22}
-              max={80}
-              step={1}
-              unit="°"
-              defaultValue={45}
-              hasKeyframes={Boolean(camera.keyframes.fov?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.fov, currentTime))}
-              onChange={(v) => onSetCameraPropValue('fov', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('fov')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.roll}
-              value={evaluatedCam.roll}
-              min={-45}
-              max={45}
-              step={0.5}
-              unit="°"
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.roll?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.roll, currentTime))}
-              onChange={(v) => onSetCameraPropValue('roll', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('roll')}
-            />
-            <SliderRow
-              label={CAMERA_PROPERTY_LABELS.shake}
-              value={evaluatedCam.shake}
-              min={0}
-              max={100}
-              step={1}
-              unit="%"
-              defaultValue={0}
-              hasKeyframes={Boolean(camera.keyframes.shake?.length)}
-              onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.shake, currentTime))}
-              onChange={(v) => onSetCameraPropValue('shake', v)}
-              onToggleKeyframe={() => onToggleCameraKeyframe('shake')}
-            />
+            <div className="space-y-2.5 pt-1 border-t border-[#23314C]">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                Position &amp; Rotation
+              </span>
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.x}
+                value={evaluatedCam.x}
+                min={-8}
+                max={8}
+                step={0.1}
+                unit=""
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.x?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.x, currentTime))}
+                onChange={(v) => onSetCameraPropValue('x', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('x')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.y}
+                value={evaluatedCam.y}
+                min={-6}
+                max={6}
+                step={0.1}
+                unit=""
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.y?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.y, currentTime))}
+                onChange={(v) => onSetCameraPropValue('y', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('y')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.z}
+                value={evaluatedCam.z}
+                min={3}
+                max={24}
+                step={0.1}
+                unit=""
+                defaultValue={10.6}
+                hasKeyframes={Boolean(camera.keyframes.z?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.z, currentTime))}
+                onChange={(v) => onSetCameraPropValue('z', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('z')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.rotX}
+                value={evaluatedCam.rotX}
+                min={-65}
+                max={65}
+                step={0.5}
+                unit="°"
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.rotX?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.rotX, currentTime))}
+                onChange={(v) => onSetCameraPropValue('rotX', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('rotX')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.rotY}
+                value={evaluatedCam.rotY}
+                min={-65}
+                max={65}
+                step={0.5}
+                unit="°"
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.rotY?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.rotY, currentTime))}
+                onChange={(v) => onSetCameraPropValue('rotY', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('rotY')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.roll}
+                value={evaluatedCam.roll}
+                min={-180}
+                max={180}
+                step={0.5}
+                unit="°"
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.roll?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.roll, currentTime))}
+                onChange={(v) => onSetCameraPropValue('roll', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('roll')}
+              />
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-[#23314C]">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                Lens &amp; Perspective
+              </span>
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.zoom}
+                value={evaluatedCam.zoom}
+                min={25}
+                max={400}
+                step={1}
+                unit="%"
+                defaultValue={100}
+                hasKeyframes={Boolean(camera.keyframes.zoom?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.zoom, currentTime))}
+                onChange={(v) => onSetCameraPropValue('zoom', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('zoom')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.fov}
+                value={evaluatedCam.fov}
+                min={18}
+                max={95}
+                step={1}
+                unit="°"
+                defaultValue={45}
+                hasKeyframes={Boolean(camera.keyframes.fov?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.fov, currentTime))}
+                onChange={(v) => onSetCameraPropValue('fov', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('fov')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.perspective}
+                value={evaluatedCam.perspective}
+                min={10}
+                max={200}
+                step={1}
+                unit="%"
+                defaultValue={100}
+                hasKeyframes={Boolean(camera.keyframes.perspective?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.perspective, currentTime))}
+                onChange={(v) => onSetCameraPropValue('perspective', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('perspective')}
+              />
+            </div>
+
+            <div className="space-y-2.5 pt-2 border-t border-[#23314C]">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                Look At &amp; Depth Focus
+              </span>
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.targetX}
+                value={evaluatedCam.targetX}
+                min={-5}
+                max={5}
+                step={0.1}
+                unit=""
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.targetX?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetX, currentTime))}
+                onChange={(v) => onSetCameraPropValue('targetX', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('targetX')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.targetY}
+                value={evaluatedCam.targetY}
+                min={-5}
+                max={5}
+                step={0.1}
+                unit=""
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.targetY?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetY, currentTime))}
+                onChange={(v) => onSetCameraPropValue('targetY', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('targetY')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.targetZ}
+                value={evaluatedCam.targetZ}
+                min={-6}
+                max={6}
+                step={0.1}
+                unit=""
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.targetZ?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.targetZ, currentTime))}
+                onChange={(v) => onSetCameraPropValue('targetZ', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('targetZ')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.focusDistance}
+                value={evaluatedCam.focusDistance}
+                min={1}
+                max={30}
+                step={0.1}
+                unit=""
+                defaultValue={10.6}
+                hasKeyframes={Boolean(camera.keyframes.focusDistance?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.focusDistance, currentTime))}
+                onChange={(v) => onSetCameraPropValue('focusDistance', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('focusDistance')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.focusBlur}
+                value={evaluatedCam.focusBlur}
+                min={0}
+                max={100}
+                step={1}
+                unit="%"
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.focusBlur?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.focusBlur, currentTime))}
+                onChange={(v) => onSetCameraPropValue('focusBlur', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('focusBlur')}
+              />
+              <SliderRow
+                label={CAMERA_PROPERTY_LABELS.shake}
+                value={evaluatedCam.shake}
+                min={0}
+                max={100}
+                step={1}
+                unit="%"
+                defaultValue={0}
+                hasKeyframes={Boolean(camera.keyframes.shake?.length)}
+                onKeyframeNow={Boolean(findKeyframeAtTime(camera.keyframes.shake, currentTime))}
+                onChange={(v) => onSetCameraPropValue('shake', v)}
+                onToggleKeyframe={() => onToggleCameraKeyframe('shake')}
+              />
+            </div>
 
             <p className="text-[11px] text-[#93A3BD] leading-relaxed pt-2 border-t border-[#23314C]">
               Click any diamond icon to keyframe camera movement at the current playhead time.

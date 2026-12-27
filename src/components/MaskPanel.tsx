@@ -57,7 +57,7 @@ export const MaskPanel: React.FC<MaskPanelProps> = ({ layer, allLayers = [], onU
             type="button"
             data-testid="mask-toggle-enable-btn"
             onClick={handleToggleEnabled}
-            className={`h-6 px-2 rounded text-[10px] font-medium transition-colors flex items-center gap-1 border ${
+            className={`h-6 px-2 rounded text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 border ${
               mask.enabled
                 ? 'bg-[#23E2B8]/15 border-[#23E2B8]/40 text-[#23E2B8]'
                 : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
@@ -88,24 +88,20 @@ export const MaskPanel: React.FC<MaskPanelProps> = ({ layer, allLayers = [], onU
       </div>
 
       {/* Main Mask Configuration */}
-      <div
-        className={`space-y-3.5 p-3 rounded-xl bg-[#090D16] border border-[#23314C] transition-opacity ${
-          mask.enabled ? 'opacity-100' : 'opacity-60 pointer-events-none'
-        }`}
-      >
-        {/* Shape Picker */}
+      <div className="space-y-3.5 p-3 rounded-xl bg-[#090D16] border border-[#23314C]">
+        {/* Shape Picker (always clickable so picking a shape auto-enables mask) */}
         <div>
           <label className="text-[11px] font-medium text-[#93A3BD] mb-1.5 block">Mask Shape</label>
-          <div className="grid grid-cols-4 gap-1">
+          <div className="grid grid-cols-2 gap-1.5">
             {MASK_SHAPES.map((shape) => {
-              const active = mask.type === shape.id;
+              const active = mask.enabled && mask.type === shape.id;
               return (
                 <button
                   key={shape.id}
                   type="button"
                   data-testid={`mask-shape-${shape.id}`}
                   onClick={() => handleUpdate({ type: shape.id, enabled: true })}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-all text-center border ${
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-medium transition-all text-center border whitespace-nowrap ${
                     active
                       ? 'bg-[#23E2B8]/15 border-[#23E2B8] text-[#23E2B8] shadow-sm shadow-[#23E2B8]/10'
                       : 'bg-[#121A2B] border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7] hover:border-[#384869]'
@@ -118,6 +114,11 @@ export const MaskPanel: React.FC<MaskPanelProps> = ({ layer, allLayers = [], onU
           </div>
         </div>
 
+        <div
+          className={`space-y-3.5 transition-opacity ${
+            mask.enabled ? 'opacity-100' : 'opacity-60 pointer-events-none'
+          }`}
+        >
         {/* Position X / Y */}
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -258,6 +259,7 @@ export const MaskPanel: React.FC<MaskPanelProps> = ({ layer, allLayers = [], onU
               <span>Invert Mask</span>
             </label>
           </div>
+        </div>
         </div>
       </div>
 

@@ -31,6 +31,78 @@ export interface DesignObjectItem {
   worldWidth: number;
   worldHeight: number;
   accent: string;
+  /** True for user-saved custom objects stored locally in My Objects */
+  isCustom?: boolean;
+  /** Explicit asset format note: all built-in catalog items are flat 2D vector illustrations placed in 2.5D space */
+  assetKind?: '2d-vector' | '2d-image';
+}
+
+export const MY_OBJECTS_STORAGE_KEY = 'designocreate_my_objects_v1';
+
+export function getObjectAssetLabel(item: DesignObjectItem): '2D' {
+  return item.assetKind === '2d-image' ? '2D' : '2D';
+}
+
+export function loadCustomObjects(
+  storage: Pick<Storage, 'getItem'> | undefined = typeof window !== 'undefined'
+    ? window.localStorage
+    : undefined,
+): DesignObjectItem[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(MY_OBJECTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is DesignObjectItem =>
+          Boolean(x && typeof x.id === 'string' && typeof x.name === 'string' && typeof x.svg === 'string'),
+      )
+      .map((x) => ({
+        ...x,
+        source: 'my-objects' as const,
+        isCustom: true,
+        assetKind: x.assetKind ?? '2d-image',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomObjects(
+  items: readonly DesignObjectItem[],
+  storage: Pick<Storage, 'setItem'> | undefined = typeof window !== 'undefined'
+    ? window.localStorage
+    : undefined,
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(MY_OBJECTS_STORAGE_KEY, JSON.stringify(items.slice(0, 40)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function addCustomObject(
+  items: readonly DesignObjectItem[],
+  next: DesignObjectItem,
+): DesignObjectItem[] {
+  const normalized: DesignObjectItem = {
+    ...next,
+    source: 'my-objects',
+    isCustom: true,
+    assetKind: next.assetKind ?? '2d-image',
+  };
+  return [normalized, ...items.filter((i) => i.id !== normalized.id)].slice(0, 40);
+}
+
+export function removeCustomObject(
+  items: readonly DesignObjectItem[],
+  id: string,
+): DesignObjectItem[] {
+  return items.filter((i) => i.id !== id);
 }
 
 export const OBJECT_CATEGORIES: readonly { id: ObjectCategory; label: string }[] = [
@@ -848,12 +920,18 @@ export function filterObjectsCatalog(
   query: string,
   category: ObjectCategory,
   source: ObjectSource = 'default',
+  customObjects: readonly DesignObjectItem[] = [],
 ): DesignObjectItem[] {
   const q = query.trim().toLowerCase();
-  return DESIGN_OBJECTS_CATALOG.filter((item) => {
-    if (source === 'my-objects' && item.source !== 'my-objects') return false;
-    if (source === 'higgsfield' && item.category !== '3d' && item.category !== 'elements') return false;
-    if (category !== 'all' && item.category !== category) return false;
+  const pool: readonly DesignObjectItem[] =
+    source === 'my-objects'
+      ? customObjects
+      : source === 'higgsfield'
+        ? DESIGN_OBJECTS_CATALOG.filter((i) => i.category === '3d' || i.category === 'elements')
+        : DESIGN_OBJECTS_CATALOG;
+
+  return pool.filter((item) => {
+    if (source !== 'my-objects' && category !== 'all' && item.category !== category) return false;
     if (!q) return true;
     return (
       item.name.toLowerCase().includes(q) ||

@@ -351,7 +351,7 @@ export const VoicePanel: React.FC<VoicePanelProps> = ({
             </p>
           </div>
         ) : (
-          <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
+          <div className="space-y-2">
             {audioLayers.map((track) => (
               <div
                 key={track.id}

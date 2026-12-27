@@ -16,6 +16,7 @@ export interface CameraMoveDefinition {
   category: 'framing' | 'scroll' | 'depth' | 'cinematic' | 'none';
   description: string;
   supportsDirection: boolean;
+  supportedDirections?: readonly CameraMoveDirection[];
   defaultDirection: CameraMoveDirection;
 }
 
@@ -34,6 +35,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'cinematic',
     description: 'Vertigo effect: dolly depth while counter-scaling FOV',
     supportsDirection: true,
+    supportedDirections: ['in', 'out'],
     defaultDirection: 'in',
   },
   {
@@ -66,6 +68,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'depth',
     description: 'Descend through 3D Z-depth planes from front to back',
     supportsDirection: true,
+    supportedDirections: ['in', 'out'],
     defaultDirection: 'in',
   },
   {
@@ -74,6 +77,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'depth',
     description: 'Low-angle upward crane sweeping past stacked depth layers',
     supportsDirection: true,
+    supportedDirections: ['up', 'down'],
     defaultDirection: 'up',
   },
   {
@@ -82,6 +86,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'depth',
     description: 'Smooth diagonal parallax float separating foreground & backdrop',
     supportsDirection: true,
+    supportedDirections: ['right', 'left', 'up', 'down'],
     defaultDirection: 'right',
   },
   {
@@ -122,6 +127,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'scroll',
     description: 'Two-beat sequence: page scroll followed by crisp Z push-in',
     supportsDirection: true,
+    supportedDirections: ['down', 'up'],
     defaultDirection: 'down',
   },
   {
@@ -138,6 +144,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'cinematic',
     description: 'Slow suspenseful push-in paired with subtle lateral drift',
     supportsDirection: true,
+    supportedDirections: ['right', 'left', 'up', 'down'],
     defaultDirection: 'right',
   },
   {
@@ -162,6 +169,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'cinematic',
     description: 'Continuous smooth Dutch-angle roll across shot duration',
     supportsDirection: true,
+    supportedDirections: ['right', 'left'],
     defaultDirection: 'right',
   },
   {
@@ -170,6 +178,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'cinematic',
     description: 'Forward dolly push combined with energetic impact shake',
     supportsDirection: true,
+    supportedDirections: ['in', 'out'],
     defaultDirection: 'in',
   },
   {
@@ -178,6 +187,7 @@ export const CAMERA_MOVES: readonly CameraMoveDefinition[] = [
     category: 'depth',
     description: 'True 3D orbital arc around target across multi-depth layers',
     supportsDirection: true,
+    supportedDirections: ['right', 'left'],
     defaultDirection: 'right',
   },
 ] as const;
@@ -232,13 +242,42 @@ function takeSnapshot(cam: CameraRig): Partial<CameraState> {
   };
 }
 
+function cloneKeyframesMap(
+  keyframes: Partial<Record<CameraAnimatableProperty, Keyframe[]>> | undefined,
+): Partial<Record<CameraAnimatableProperty, Keyframe[]>> {
+  const out: Partial<Record<CameraAnimatableProperty, Keyframe[]>> = {};
+  if (!keyframes) return out;
+  for (const [k, track] of Object.entries(keyframes) as [CameraAnimatableProperty, Keyframe[] | undefined][]) {
+    if (track && track.length > 0) {
+      out[k] = track.map((kf) => ({ ...kf }));
+    }
+  }
+  return out;
+}
+
+function takeKeyframesSnapshot(
+  cam: CameraRig,
+): Partial<Record<CameraAnimatableProperty, Keyframe[]>> {
+  // Reuse original pre-move manual keyframes when switching directly between moves
+  if (cam.cameraMove && cam.cameraMove.moveId !== 'none' && cam.cameraMove.baseKeyframes) {
+    return cloneKeyframesMap(cam.cameraMove.baseKeyframes);
+  }
+  return cloneKeyframesMap(cam.keyframes);
+}
+
+function easeInOutCubic(u: number): number {
+  const t = clamp(u, 0, 1);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
 /**
  * Clears ONLY the camera move-generated tracks / move metadata cleanly without wiping
- * unrelated manual camera settings.
+ * unrelated manual camera settings or pre-existing manual camera keyframes.
  */
 export function clearCameraMoveOnly(camera: CameraRig): CameraRig {
   const prevMove = camera.cameraMove;
   const snap = prevMove?.baseSnapshot;
+  const baseKf = prevMove?.baseKeyframes;
   const affected = new Set<CameraAnimatableProperty>(
     prevMove?.affectedProps ?? [],
   );
@@ -247,7 +286,12 @@ export function clearCameraMoveOnly(camera: CameraRig): CameraRig {
     ...camera.keyframes,
   };
   for (const prop of affected) {
-    delete nextKeyframes[prop];
+    const saved = baseKf?.[prop];
+    if (saved && saved.length > 0) {
+      nextKeyframes[prop] = saved.map((kf) => ({ ...kf }));
+    } else {
+      delete nextKeyframes[prop];
+    }
   }
 
   return {
@@ -295,14 +339,18 @@ export function applyCameraMove(
   }
 
   const snap = takeSnapshot(camera);
+  const baseKeyframes = takeKeyframesSnapshot(camera);
   const cleaned = clearCameraMoveOnly(camera);
   const safeDur = Math.max(0.5, projectDuration || 6);
   const speed = clamp(options.speed ?? camera.cameraMove?.speed ?? 1, 0.25, 3.0);
-  const intensity = clamp(options.intensity ?? camera.cameraMove?.intensity ?? 1, 0.25, 2.0);
+  const rawIntensity = clamp(options.intensity ?? camera.cameraMove?.intensity ?? 1, 0.25, 2.0);
+  // For speed > 1, compress duration cleanly. For speed < 1, span full remaining duration with scaled travel speed.
+  const intensity = speed < 1 ? rawIntensity * speed : rawIntensity;
   const direction: CameraMoveDirection = options.direction ?? def.defaultDirection;
 
-  const rawStart = clamp(options.startTime ?? 0, 0, Math.max(0, safeDur - 0.2));
-  const defaultSpan = clamp((safeDur - rawStart) / speed, 0.4, safeDur - rawStart);
+  const rawStart = clamp(options.startTime ?? 0, 0, Math.max(0, safeDur - 0.25));
+  const remaining = Math.max(0.25, safeDur - rawStart);
+  const defaultSpan = clamp(remaining / Math.max(1, speed), 0.35, remaining);
   const t0 = roundTo(rawStart, 3);
   const t1 = roundTo(
     clamp(
@@ -351,20 +399,30 @@ export function applyCameraMove(
 
   switch (moveId) {
     case 'dollyZoom': {
-      // Physically keep framing width at z=0 constant: tan(fov/2) * z = const
-      const zStart = direction === 'out' ? Math.max(5.2, bz - 3.6 * intensity) : Math.min(18, bz + 3.6 * intensity);
-      const zEnd = direction === 'out' ? Math.min(20, bz + 4.4 * intensity) : Math.max(4.4, bz - 4.4 * intensity);
-      const halfHeightAtTarget = Math.tan(((bfov * Math.PI) / 180) * 0.5) * Math.max(3.5, bz);
-      const samples = 5;
+      // Keep framing height constant at the Look At depth plane (targetZ): tan(fov/2) * (z - targetZ) = const
+      const baseDist = Math.max(3.5, bz - btz);
+      const zStart =
+        direction === 'out'
+          ? Math.max(btz + 5.2, bz - 3.6 * intensity)
+          : Math.min(22, bz + 3.6 * intensity);
+      const zEnd =
+        direction === 'out'
+          ? Math.min(24, bz + 4.4 * intensity)
+          : Math.max(btz + 4.4, bz - 4.4 * intensity);
+      const halfHeightAtTarget = Math.tan(((bfov * Math.PI) / 180) * 0.5) * baseDist;
+      const samples = 12;
       const zPts: [number, number, EasingType?][] = [];
       const fovPts: [number, number, EasingType?][] = [];
       for (let i = 0; i <= samples; i++) {
         const u = i / samples;
+        const eased = easeInOutCubic(u);
         const tm = roundTo(t0 + span * u, 3);
-        const curZ = zStart + (zEnd - zStart) * u;
-        const curFov = clamp((2 * Math.atan(halfHeightAtTarget / Math.max(2.6, curZ)) * 180) / Math.PI, 18, 95);
-        zPts.push([tm, curZ, 'easeInOut']);
-        fovPts.push([tm, curFov, 'easeInOut']);
+        const curZ = zStart + (zEnd - zStart) * eased;
+        const curDist = Math.max(2.6, curZ - btz);
+        const curFov = clamp((2 * Math.atan(halfHeightAtTarget / curDist) * 180) / Math.PI, 18, 95);
+        // Linear between dense eased samples prevents stop-start pulsing
+        zPts.push([tm, curZ, 'linear']);
+        fovPts.push([tm, curFov, 'linear']);
       }
       setTrack('z', zPts);
       setTrack('fov', fovPts);
@@ -420,19 +478,26 @@ export function applyCameraMove(
     }
 
     case 'layerStack': {
-      const zStart = clamp(bz + 3.2 * intensity, 7, 22);
-      const zEnd = clamp(bz - 4.4 * intensity, 3.6, 12);
+      const reverse = direction === 'out';
+      const zFar = clamp(bz + 3.2 * intensity, 7, 22);
+      const zNear = clamp(bz - 4.4 * intensity, 3.6, 12);
+      const zStart = reverse ? zNear : zFar;
+      const zEnd = reverse ? zFar : zNear;
+      const yStart = reverse ? by - 0.8 * intensity : by + 1.4 * intensity;
+      const yEnd = reverse ? by + 1.4 * intensity : by - 0.8 * intensity;
+      const rxStart = reverse ? brotX + 3 * intensity : brotX - 6 * intensity;
+      const rxEnd = reverse ? brotX - 6 * intensity : brotX + 3 * intensity;
       setTrack('z', [
         [t0, zStart],
         [t1, zEnd],
       ]);
       setTrack('y', [
-        [t0, by + 1.4 * intensity],
-        [t1, by - 0.8 * intensity],
+        [t0, yStart],
+        [t1, yEnd],
       ]);
       setTrack('rotX', [
-        [t0, brotX - 6 * intensity],
-        [t1, brotX + 3 * intensity],
+        [t0, rxStart],
+        [t1, rxEnd],
       ]);
       setTrack('focusDistance', [
         [t0, zStart],
@@ -447,39 +512,58 @@ export function applyCameraMove(
     }
 
     case 'layerStackBelow': {
+      const reverse = direction === 'down';
       setTrack('y', [
-        [t0, by - 3.6 * intensity],
-        [t1, by + 0.5 * intensity],
+        [t0, reverse ? by + 0.5 * intensity : by - 3.6 * intensity],
+        [t1, reverse ? by - 3.6 * intensity : by + 0.5 * intensity],
       ]);
       setTrack('z', [
-        [t0, clamp(bz - 1.8 * intensity, 4, 14)],
-        [t1, clamp(bz + 1.6 * intensity, 6, 20)],
+        [t0, reverse ? clamp(bz + 1.6 * intensity, 6, 20) : clamp(bz - 1.8 * intensity, 4, 14)],
+        [t1, reverse ? clamp(bz - 1.8 * intensity, 4, 14) : clamp(bz + 1.6 * intensity, 6, 20)],
       ]);
       setTrack('rotX', [
-        [t0, brotX + 14 * intensity],
-        [t1, brotX - 2 * intensity],
+        [t0, reverse ? brotX - 2 * intensity : brotX + 14 * intensity],
+        [t1, reverse ? brotX + 14 * intensity : brotX - 2 * intensity],
       ]);
       break;
     }
 
     case 'layerDrift': {
-      const dx = 2.4 * intensity * dirSign;
-      setTrack('x', [
-        [t0, bx - dx],
-        [t1, bx + dx],
-      ]);
-      setTrack('y', [
-        [t0, by + 0.7 * intensity],
-        [t1, by - 0.5 * intensity],
-      ]);
+      const vertical = direction === 'up' || direction === 'down';
+      if (vertical) {
+        const ySign = direction === 'up' ? 1 : -1;
+        const dy = 2.0 * intensity * ySign;
+        setTrack('y', [
+          [t0, by - dy],
+          [t1, by + dy],
+        ]);
+        setTrack('x', [
+          [t0, bx - 0.6 * intensity],
+          [t1, bx + 0.6 * intensity],
+        ]);
+        setTrack('rotX', [
+          [t0, brotX - 4 * ySign * intensity],
+          [t1, brotX + 4 * ySign * intensity],
+        ]);
+      } else {
+        const dx = 2.4 * intensity * dirSign;
+        setTrack('x', [
+          [t0, bx - dx],
+          [t1, bx + dx],
+        ]);
+        setTrack('y', [
+          [t0, by + 0.7 * intensity],
+          [t1, by - 0.5 * intensity],
+        ]);
+        setTrack('rotY', [
+          [t0, brotY + 4 * dirSign * intensity],
+          [t1, brotY - 4 * dirSign * intensity],
+        ]);
+      }
       setTrack('z', [
         [t0, bz + 0.8 * intensity],
         [mid, bz - 0.6 * intensity],
         [t1, bz + 0.4 * intensity],
-      ]);
-      setTrack('rotY', [
-        [t0, brotY + 4 * dirSign * intensity],
-        [t1, brotY - 4 * dirSign * intensity],
       ]);
       break;
     }
@@ -570,18 +654,31 @@ export function applyCameraMove(
     }
 
     case 'creepAndDrift': {
+      const vertical = direction === 'up' || direction === 'down';
       setTrack('z', [
         [t0, bz + 1.2 * intensity, 'linear'],
         [t1, clamp(bz - 2.4 * intensity, 4.5, 18), 'easeInOut'],
       ]);
-      setTrack('x', [
-        [t0, bx - 0.9 * dirSign * intensity, 'linear'],
-        [t1, bx + 1.1 * dirSign * intensity, 'easeInOut'],
-      ]);
-      setTrack('y', [
-        [t0, by - 0.35 * intensity, 'linear'],
-        [t1, by + 0.4 * intensity, 'easeInOut'],
-      ]);
+      if (vertical) {
+        const ySign = direction === 'up' ? 1 : -1;
+        setTrack('y', [
+          [t0, by - 1.0 * ySign * intensity, 'linear'],
+          [t1, by + 1.2 * ySign * intensity, 'easeInOut'],
+        ]);
+        setTrack('x', [
+          [t0, bx - 0.3 * intensity, 'linear'],
+          [t1, bx + 0.35 * intensity, 'easeInOut'],
+        ]);
+      } else {
+        setTrack('x', [
+          [t0, bx - 0.9 * dirSign * intensity, 'linear'],
+          [t1, bx + 1.1 * dirSign * intensity, 'easeInOut'],
+        ]);
+        setTrack('y', [
+          [t0, by - 0.35 * intensity, 'linear'],
+          [t1, by + 0.4 * intensity, 'easeInOut'],
+        ]);
+      }
       break;
     }
 
@@ -666,20 +763,22 @@ export function applyCameraMove(
       const radius = Math.hypot(dx0, dz0);
       const baseAngle = Math.atan2(dx0, dz0);
       const sweepRad = ((34 * intensity * Math.PI) / 180) * (direction === 'left' ? -1 : 1);
-      const samples = 6;
+      const samples = 12;
       const xPts: [number, number, EasingType?][] = [];
       const yPts: [number, number, EasingType?][] = [];
       const zPts: [number, number, EasingType?][] = [];
       for (let i = 0; i <= samples; i++) {
         const u = i / samples;
+        const eased = easeInOutCubic(u);
         const tm = roundTo(t0 + span * u, 3);
-        const angle = baseAngle + (-0.5 + u) * sweepRad;
+        const angle = baseAngle + (-0.5 + eased) * sweepRad;
         const ox = btx + Math.sin(angle) * radius;
         const oz = clamp(btz + Math.cos(angle) * radius, 3.5, 24);
-        const oy = by + Math.sin(u * Math.PI) * 0.75 * intensity;
-        xPts.push([tm, ox, 'easeInOut']);
-        yPts.push([tm, oy, 'easeInOut']);
-        zPts.push([tm, oz, 'easeInOut']);
+        const oy = by + Math.sin(eased * Math.PI) * 0.75 * intensity;
+        // Linear between dense eased samples prevents stop-start pulsing
+        xPts.push([tm, ox, 'linear']);
+        yPts.push([tm, oy, 'linear']);
+        zPts.push([tm, oz, 'linear']);
       }
       setTrack('x', xPts);
       setTrack('y', yPts);
@@ -703,12 +802,13 @@ export function applyCameraMove(
   const moveConfig: CameraMoveConfig = {
     moveId,
     direction,
-    intensity: roundTo(intensity, 2),
+    intensity: roundTo(rawIntensity, 2),
     speed: roundTo(speed, 2),
     startTime: t0,
     endTime: t1,
     affectedProps: [...affectedProps],
     baseSnapshot: snap,
+    baseKeyframes,
   };
 
   return {

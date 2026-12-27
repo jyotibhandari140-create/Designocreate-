@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   DEFAULT_LAYER_EFFECTS,
+  computeShadowOffset,
   evaluateCamera,
   evaluateLayer,
   evaluateLayerEffects,
@@ -708,7 +709,7 @@ function isCustomLightingActive(lighting: LightingConfig | undefined): boolean {
     lighting.spotlightEnabled ||
     lighting.keyIntensity > 0.01 ||
     lighting.rimIntensity > 0.01 ||
-    Boolean(lighting.shadowEnabled && lighting.shadowIntensity > 0.5) ||
+    Boolean(lighting.shadowEnabled && (lighting.shadowIntensity ?? 0) > 0.5) ||
     Math.abs(lighting.ambientIntensity - 1.0) > 0.01 ||
     (lighting.ambientColor || '#D9ECFF').toUpperCase() !== '#D9ECFF'
   );
@@ -1315,23 +1316,26 @@ export class DesignocreateRenderer {
 
       applyBlendMode(node.mesh.material, layer.blendMode);
 
-      // Sync cast shadow plane behind layer driven by light direction & Z depth
+      // Sync cast shadow plane behind layer driven by Shadow Angle/Distance/Size or Key Light direction
       const showShadow =
         node.mesh.visible &&
-        lighting.enabled &&
         lighting.shadowEnabled &&
         lighting.shadowIntensity > 0.5;
       node.shadowMesh.visible = showShadow;
       if (showShadow) {
-        const distScale =
-          ((lighting.shadowDistance ?? 42) / 100) * Math.max(0.25, 0.55 + (t.z + 2) * 0.14);
+        const { offsetX, offsetY, scaleMul } = computeShadowOffset(
+          lighting,
+          keyDirVec.x,
+          keyDirVec.y,
+          t.z,
+        );
         node.shadowMesh.position.set(
-          worldX - keyDirVec.x * distScale * 1.45,
-          worldY - keyDirVec.y * distScale * 1.45,
+          worldX + offsetX,
+          worldY + offsetY,
           t.z - 0.05,
         );
         node.shadowMesh.rotation.z = rad;
-        node.shadowMesh.scale.set(s * 1.02, s * 1.02, 1);
+        node.shadowMesh.scale.set(s * scaleMul, s * scaleMul, 1);
 
         const su = node.shadowMesh.material.uniforms as ShadowShaderUniforms;
         su.uOpacity.value = u.uOpacity.value;

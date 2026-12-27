@@ -155,7 +155,11 @@ export type LightingAnimatableProperty =
   | 'spotlightIntensity'
   | 'spotlightX'
   | 'spotlightY'
-  | 'shadowIntensity';
+  | 'shadowIntensity'
+  | 'shadowBlur'
+  | 'shadowDistance'
+  | 'shadowAngle'
+  | 'shadowSize';
 
 export type TrackMap<K extends string> = Partial<Record<K, Keyframe[]>>;
 
@@ -546,6 +550,7 @@ export interface CameraMoveConfig {
   endTime: number; // seconds
   affectedProps?: CameraAnimatableProperty[];
   baseSnapshot?: Partial<CameraState>;
+  baseKeyframes?: Partial<Record<CameraAnimatableProperty, Keyframe[]>>;
 }
 
 export interface CameraState {
@@ -609,6 +614,9 @@ export interface LightingConfig {
   shadowIntensity?: number; // 0..100 %
   shadowBlur?: number; // 0..100 %
   shadowDistance?: number; // 0..100 %
+  shadowAngle?: number; // 0..360 deg (direction shadow is cast toward)
+  shadowSize?: number; // 50..200 %
+  useCustomShadowAngle?: boolean;
   shadowColor?: string;
   keyframes?: TrackMap<LightingAnimatableProperty>;
 }
@@ -748,6 +756,10 @@ export const LIGHTING_ANIMATABLE_PROPS: readonly LightingAnimatableProperty[] = 
   'spotlightX',
   'spotlightY',
   'shadowIntensity',
+  'shadowBlur',
+  'shadowDistance',
+  'shadowAngle',
+  'shadowSize',
 ] as const;
 
 export const PROPERTY_LABELS: Record<LayerAnimatableProperty, string> = {
@@ -810,7 +822,11 @@ export const LIGHTING_PROPERTY_LABELS: Record<LightingAnimatableProperty, string
   spotlightIntensity: 'Spotlight',
   spotlightX: 'Spotlight X',
   spotlightY: 'Spotlight Y',
-  shadowIntensity: 'Shadow Intensity',
+  shadowIntensity: 'Shadow Opacity',
+  shadowBlur: 'Shadow Softness',
+  shadowDistance: 'Shadow Distance',
+  shadowAngle: 'Shadow Angle',
+  shadowSize: 'Shadow Size',
 };
 
 export const ASPECT_RATIO_PRESETS: Record<

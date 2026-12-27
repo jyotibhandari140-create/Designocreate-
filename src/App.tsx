@@ -20,6 +20,12 @@ import {
   reverseLayerKeyframes,
 } from './engine/actions';
 import {
+  CAMERA_MOVES,
+  applyCameraMove,
+  clearCameraMoveOnly,
+  type ApplyCameraMoveOptions,
+} from './engine/cameraMoves';
+import {
   DEFAULT_LAYER_EFFECTS,
   DEFAULT_LIGHTING_CONFIG,
   createId,
@@ -81,6 +87,7 @@ import {
   LAYER_ANIMATABLE_PROPS,
   type AspectRatio,
   type CameraAnimatableProperty,
+  type CameraMoveId,
   type EasingType,
   type EffectAnimatableProperty,
   type Layer,
@@ -147,7 +154,8 @@ import {
 } from './engine/stickman';
 import { hasPoseChanged, renderWarpedPhotoDataUrl } from './engine/photoWarp';
 import type { ImageLayer, StickmanLayer, StickmanPose } from './engine/types';
-import { PeoplePanel } from './components/PeoplePanel';
+import { PeoplePanel, type AddCharacterPayload } from './components/PeoplePanel';
+import { matchFilenameToCharacter, type CharacterLibraryEntry } from './engine/characters';
 import {
   PersonSketchModal,
   type PersonSketchCommitPayload,
@@ -1212,10 +1220,16 @@ export default function App() {
         x: 0,
         y: 0,
         z: 10.6,
+        rotX: 0,
+        rotY: 0,
         targetX: 0,
         targetY: 0,
         targetZ: 0,
         fov: 45,
+        zoom: 100,
+        perspective: 100,
+        focusDistance: 10.6,
+        focusBlur: 0,
         roll: 0,
         shake: 0,
       };
@@ -1237,10 +1251,23 @@ export default function App() {
         camera: {
           ...defaults,
           keyframes: nextKeyframes,
+          cameraMove: undefined,
         },
       };
     });
     showToast('Camera framing reset (keyframes preserved)');
+  };
+
+  const handleApplyCameraMove = (moveId: CameraMoveId, options?: ApplyCameraMoveOptions) => {
+    commitProject((p) => ({
+      ...p,
+      camera:
+        moveId === 'none'
+          ? clearCameraMoveOnly(p.camera)
+          : applyCameraMove(p.camera, moveId, p.duration, options),
+    }));
+    const label = CAMERA_MOVES.find((m) => m.id === moveId)?.label ?? moveId;
+    showToast(moveId === 'none' ? 'Cleared active camera move' : `Applied camera move: ${label}`);
   };
 
   const handleApplyCameraPreset = (presetId: string) => {
@@ -1311,6 +1338,28 @@ export default function App() {
             ...(l.effectKeyframes ?? {}),
             [prop]: upsertKeyframe(track, currentTime, currentVal, 'easeInOut', p.duration),
           },
+        };
+      }),
+    }));
+  };
+
+  const handleRemoveEffectProp = (layerId: string, prop: EffectAnimatableProperty) => {
+    commitProject((p) => ({
+      ...p,
+      layers: p.layers.map((l) => {
+        if (l.id !== layerId || l.locked) return l;
+        const nextEffectKfs = l.effectKeyframes ? { ...l.effectKeyframes } : undefined;
+        if (nextEffectKfs) {
+          delete nextEffectKfs[prop];
+        }
+        return {
+          ...l,
+          effects: {
+            ...DEFAULT_LAYER_EFFECTS,
+            ...(l.effects ?? {}),
+            [prop]: DEFAULT_LAYER_EFFECTS[prop],
+          },
+          effectKeyframes: nextEffectKfs,
         };
       }),
     }));
@@ -1442,6 +1491,7 @@ export default function App() {
       duration: number;
       intensity: number;
       easing: EasingType;
+      motionBlur?: boolean;
     },
   ) => {
     commitProject((p) => ({
@@ -1461,6 +1511,7 @@ export default function App() {
           projectDuration: p.duration,
           intensity: opts.intensity,
           easing: opts.easing,
+          motionBlur: opts.motionBlur,
         });
       }),
     }));
@@ -2765,6 +2816,127 @@ export default function App() {
     showToast(`Added ${newLayer.name}`);
   };
 
+  const handleAddCharacterToShot = (payload: AddCharacterPayload) => {
+    const { entry, src, width, height, assetId } = payload;
+    const aspect = height > 0 ? width / height : 0.75;
+    const worldH = 5.0;
+    const worldW = Math.min(8.5, Math.max(1.8, worldH * aspect));
+    const layerId = createId('img');
+    const resolvedAssetId = assetId ?? createId('asset');
+    const newAsset: ProjectAsset | null = assetId
+      ? null
+      : {
+          id: resolvedAssetId,
+          name: entry.filename,
+          mimeType: 'image/jpeg',
+          src,
+          width: width || 600,
+          height: height || 800,
+          source: 'upload',
+          createdAt: Date.now(),
+        };
+    const newLayer: ImageLayer = {
+      id: layerId,
+      name: `${entry.name} (2D Character)`,
+      type: 'image',
+      visible: true,
+      locked: false,
+      inPoint: 0,
+      outPoint: project.duration,
+      transform: { x: 0, y: 0, z: 0.25 + project.layers.length * 0.05, scale: 100, rotation: 0, opacity: 100 },
+      keyframes: {},
+      content: {
+        assetId: resolvedAssetId,
+        src,
+        originalSrc: src,
+        fit: 'contain',
+        width: worldW,
+        height: worldH,
+        borderRadius: 0,
+        borderColor: '#23314C',
+        borderWidth: 0,
+        shadow: true,
+      },
+    };
+    commitProject((p) => ({
+      ...p,
+      assets: newAsset ? [...p.assets, newAsset] : p.assets,
+      layers: [...p.layers, newLayer],
+    }));
+    selectSingleLayer(layerId);
+    showToast(`Added ${entry.name} (2D image) to shot`);
+  };
+
+  const handleAttachCharacterFiles = (files: File[], targetEntry?: CharacterLibraryEntry) => {
+    const imageFiles = files.filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      showToast('Please select valid image files (.jpg, .png, .webp)');
+      return;
+    }
+
+    const tasks = imageFiles.map(
+      (file) =>
+        new Promise<{ asset: ProjectAsset; entryName: string } | null>((resolve) => {
+          const matched = targetEntry ?? matchFilenameToCharacter(file.name);
+          if (!matched) {
+            resolve(null);
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => {
+            const src = String(reader.result || '');
+            if (!src) {
+              resolve(null);
+              return;
+            }
+            const img = new Image();
+            img.onload = () => {
+              resolve({
+                entryName: matched.name,
+                asset: {
+                  id: createId('asset'),
+                  name: matched.filename,
+                  mimeType: file.type || 'image/jpeg',
+                  src,
+                  width: img.naturalWidth || 600,
+                  height: img.naturalHeight || 800,
+                  source: 'upload',
+                  createdAt: Date.now(),
+                },
+              });
+            };
+            img.onerror = () => resolve(null);
+            img.src = src;
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(file);
+        }),
+    );
+
+    void Promise.all(tasks).then((results) => {
+      const valid = results.filter(
+        (r): r is { asset: ProjectAsset; entryName: string } => r !== null,
+      );
+      if (valid.length === 0) {
+        showToast('No filenames matched the 18 character files (e.g. shadow-char-sh-nil.jpg)');
+        return;
+      }
+      const replacedNames = new Set(valid.map((v) => v.asset.name.toLowerCase()));
+      commitProject((p) => ({
+        ...p,
+        assets: [
+          ...p.assets.filter((a) => !replacedNames.has(a.name.trim().toLowerCase())),
+          ...valid.map((v) => v.asset),
+        ],
+      }));
+      showToast(
+        valid.length === 1
+          ? `Attached artwork for ${valid[0].entryName}`
+          : `Attached artwork for ${valid.length} characters`,
+      );
+    });
+  };
+
   const handleCommitPersonSketch = (payload: PersonSketchCommitPayload) => {
     const aspect =
       payload.photo.height > 0 ? payload.photo.width / payload.photo.height : 4 / 5;
@@ -3401,7 +3573,8 @@ export default function App() {
           {/* Permanent Desktop & Tablet Left Sidebar Rail (>= 768px) */}
           <aside
             aria-label="Primary editor sidebar"
-            className="hidden md:flex w-[68px] shrink-0 bg-[#0B101C] border-r border-[#23314C] flex-col items-center py-2.5 gap-2 z-20"
+            data-testid="primary-editor-rail"
+            className="hidden md:flex w-[68px] h-full min-h-0 shrink-0 bg-[#0B101C] border-r border-[#23314C] flex-col items-center py-2.5 pb-3 gap-2 overflow-y-auto overflow-x-hidden dc-rail-scroll z-20"
           >
             <button
               type="button"
@@ -3410,7 +3583,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'media'}
               title="Add Text, Shapes, Images & Pen Tool"
               onClick={() => toggleSidebarTab('media')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'media'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#CBD5E1] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3427,7 +3600,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'layers'}
               title="Manage Layer Stack"
               onClick={() => toggleSidebarTab('layers')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'layers'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3444,7 +3617,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'templates'}
               title="Ready-Made Editable Templates"
               onClick={() => toggleSidebarTab('templates')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'templates'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3461,7 +3634,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'background'}
               title="Background Color, Gradient & Image Settings"
               onClick={() => toggleSidebarTab('background')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'background'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3478,7 +3651,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'people'}
               title="People — Create a Person Sketch & Editable Stickman"
               onClick={() => toggleSidebarTab('people')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'people'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3495,7 +3668,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'recipes'}
               title="Motion Recipes — Choreographed Multi-Property Presets"
               onClick={() => toggleSidebarTab('recipes')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'recipes'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3512,7 +3685,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'captions'}
               title="Captions & Subtitles Studio"
               onClick={() => toggleSidebarTab('captions')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'captions'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3529,7 +3702,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'voice'}
               title="Voice & Audio Studio — Record Voiceover & Audio Ducking"
               onClick={() => toggleSidebarTab('voice')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'voice'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3546,7 +3719,7 @@ export default function App() {
               aria-pressed={sidebarTab === 'place'}
               title="Place & Alignment — Align, Distribute & Safe Area Guides"
               onClick={() => toggleSidebarTab('place')}
-              className={`w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 sidebarTab === 'place'
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3570,7 +3743,7 @@ export default function App() {
                   return next;
                 })
               }
-              className={`flex lg:hidden w-[58px] py-1.5 rounded-xl flex-col items-center justify-center gap-0.5 transition-colors ${
+              className={`shrink-0 flex lg:hidden w-[58px] py-1.5 rounded-xl flex-col items-center justify-center gap-0.5 transition-colors ${
                 tabletPropertiesOpen
                   ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
                   : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
@@ -3583,12 +3756,12 @@ export default function App() {
 
           {/* Asset Library, Layers, Templates, Background & People Panel: inline docked (>= 768px), exact 272px at >= 1280px */}
           {sidebarTab !== null && (
-            <div className="hidden md:block w-[236px] lg:w-[244px] xl:w-[272px] shrink-0 border-r border-[#23314C] bg-[#0E1422] overflow-hidden z-10">
+            <div className="hidden md:block w-[236px] lg:w-[244px] xl:w-[272px] h-full min-h-0 shrink-0 border-r border-[#23314C] bg-[#0E1422] overflow-hidden z-10">
               {sidebarTab === 'recipes' ? (
                 <aside
                   aria-label="Motion Recipes"
                   data-testid="motion-recipes-panel"
-                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                  className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
                 >
                   <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -3604,7 +3777,7 @@ export default function App() {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                  <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6 space-y-3">
                     <RecipesPanel
                       activeLayer={selectedLayer}
                       projectDuration={project.duration}
@@ -3616,7 +3789,7 @@ export default function App() {
                 <aside
                   aria-label="Captions and Subtitles"
                   data-testid="captions-subtitles-panel"
-                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                  className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
                 >
                   <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -3632,7 +3805,7 @@ export default function App() {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                  <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6 space-y-3">
                     <CaptionsPanel
                       captions={project.captions}
                       currentTime={currentTime}
@@ -3649,7 +3822,7 @@ export default function App() {
                 <aside
                   aria-label="Voice and Audio Studio"
                   data-testid="voice-studio-panel"
-                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                  className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
                 >
                   <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -3665,7 +3838,7 @@ export default function App() {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                  <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6 space-y-3">
                     <VoicePanel
                       layers={project.layers}
                       currentTime={currentTime}
@@ -3684,7 +3857,7 @@ export default function App() {
                 <aside
                   aria-label="Place and Alignment"
                   data-testid="place-alignment-panel"
-                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                  className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
                 >
                   <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -3700,7 +3873,7 @@ export default function App() {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                  <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6 space-y-3">
                     <PlacePanel
                       selectedLayerIds={selectedLayerIds.length ? selectedLayerIds : (selectedLayerId ? [selectedLayerId] : [])}
                       layers={project.layers}
@@ -3718,10 +3891,13 @@ export default function App() {
                   stickmanLayers={project.layers.filter(
                     (l): l is StickmanLayer => l.type === 'stickman',
                   )}
+                  assets={project.assets}
                   selectedLayerId={selectedLayerId}
                   onClose={() => setSidebarTab(null)}
                   onStartCreateSketch={handleOpenCreatePersonSketch}
                   onAddBlankStickman={handleAddBlankStickman}
+                  onAddCharacterToShot={handleAddCharacterToShot}
+                  onAttachCharacterFiles={handleAttachCharacterFiles}
                   onSelectLayer={(id) => selectSingleLayer(id)}
                   onEditLayerJoints={handleEditStickmanLayerJoints}
                 />
@@ -3736,7 +3912,7 @@ export default function App() {
                 <aside
                   aria-label="Background settings"
                   data-testid="background-settings-panel"
-                  className="h-full flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                  className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
                 >
                   <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -3752,7 +3928,7 @@ export default function App() {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
+                  <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6 space-y-3">
                     <p className="text-[11px] text-[#93A3BD] leading-relaxed">
                       Configure your composition backdrop separately from objects and layers.
                     </p>
@@ -3921,6 +4097,18 @@ export default function App() {
                 onSelectLayer={handleSelectLayer}
                 onUpdateTransition={handleUpdateLayerTransition}
                 onUpdateMask={handleUpdateLayerMask}
+                onPreviewTransition={(phase) => {
+                  if (!selectedLayer) return;
+                  if (phase === 'in') {
+                    setCurrentTime(selectedLayer.inPoint);
+                  } else {
+                    const outDur = selectedLayer.transition?.outDuration ?? 0.5;
+                    setCurrentTime(
+                      Math.max(selectedLayer.inPoint, selectedLayer.outPoint - outDur),
+                    );
+                  }
+                  setIsPlaying(true);
+                }}
                 duration={project.duration}
                 fps={project.fps}
                 currentTime={currentTime}
@@ -3932,6 +4120,7 @@ export default function App() {
                 onSetEffectValue={handleSetEffectValue}
                 onToggleEffectKeyframe={handleToggleEffectKeyframe}
                 onUpdateEffects={handleUpdateEffects}
+                onRemoveEffectProp={handleRemoveEffectProp}
                 onSetBlendMode={handleSetBlendMode}
                 onUpdateMotionPath={handleUpdateMotionPath}
                 onToggleMotionPathProgressKf={handleToggleMotionPathProgressKf}
@@ -3950,6 +4139,7 @@ export default function App() {
                 onToggleLightingKeyframe={handleToggleLightingKeyframe}
                 onSetCameraPropValue={handleSetCameraPropValue}
                 onToggleCameraKeyframe={handleToggleCameraKeyframe}
+                onApplyCameraMove={handleApplyCameraMove}
                 onApplyCameraPreset={handleApplyCameraPreset}
                 onResetCamera={handleResetCamera}
                 onUpdateKeyframeEasing={handleUpdateKeyframeEasing}
@@ -4122,6 +4312,7 @@ export default function App() {
           onUpdateLayerContent={handleUpdateLayerContent}
           onSetCameraPropValue={handleSetCameraPropValue}
           onToggleCameraKeyframe={handleToggleCameraKeyframe}
+          onApplyCameraMove={handleApplyCameraMove}
           onApplyCameraPreset={handleApplyCameraPreset}
           onResetCamera={handleResetCamera}
           lighting={project.lighting}
@@ -4129,6 +4320,7 @@ export default function App() {
           onSetEffectValue={handleSetEffectValue}
           onToggleEffectKeyframe={handleToggleEffectKeyframe}
           onUpdateEffects={handleUpdateEffects}
+          onRemoveEffectProp={handleRemoveEffectProp}
           onSetBlendMode={handleSetBlendMode}
           onUpdateMotionPath={handleUpdateMotionPath}
           onToggleMotionPathProgressKf={handleToggleMotionPathProgressKf}
@@ -4152,6 +4344,8 @@ export default function App() {
           }}
           onStartCreateSketch={handleOpenCreatePersonSketch}
           onAddBlankStickman={handleAddBlankStickman}
+          onAddCharacterToShot={handleAddCharacterToShot}
+          onAttachCharacterFiles={handleAttachCharacterFiles}
           onEditStickmanLayerJoints={handleEditStickmanLayerJoints}
           onApplyAction={handleApplyAction}
           onReverseLayerKeyframes={handleReverseLayerKeyframes}
