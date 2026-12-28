@@ -1,23 +1,31 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Camera,
+  Clapperboard,
   Diamond,
+  Eye,
+  EyeOff,
   Film,
-  GripVertical,
-  Image as ImageIcon,
   Layers,
+  Lock,
   Magnet,
+  Mic,
   Minus,
   Music,
-  PersonStanding,
   Plus,
   Scissors,
   Trash2,
-  Type,
+  Unlock,
+  Volume2,
 } from 'lucide-react';
 import { countProjectKeyframes } from '../engine/animation';
+import { ensureProjectDirectorData } from '../engine/director';
 import { EASING_OPTIONS, type BezierTuple } from '../engine/easing';
+import { getRepresentativeTimeForRange, getRepresentativeTimeForScene } from '../engine/thumbnails';
+import { getCachedRangeThumbnail } from '../renderer/thumbnailGenerator';
 import {
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
@@ -39,6 +47,11 @@ import {
 } from '../engine/timelineMath';
 import { computeTwoFingerMidpointAndDistance, exceedsTouchThreshold } from '../engine/touchGestures';
 import {
+  ensureProjectTracks,
+  isLayerEffectiveLocked,
+  isTrackCompatibleWithLayer,
+} from '../engine/tracks';
+import {
   TRANSITION_DND_MIME,
   getActiveTransitionDragPayload,
   getTransitionPresetMeta,
@@ -46,12 +59,16 @@ import {
 } from '../engine/transitions';
 import type {
   CameraAnimatableProperty,
+  DirectorScene,
+  DirectorShot,
   EasingType,
   Layer,
   LayerAnimatableProperty,
   Project,
+  TimelineTrack,
 } from '../engine/types';
 import { GraphEditorPanel, type GraphEditorHandle } from './GraphEditorPanel';
+import { ASSET_DND_MIME, type DragAssetPayload } from './LeftResourceSidebar';
 import type { SelectedKeyframeRef } from './PropertiesPanel';
 import {
   TimelineContextMenu,
@@ -79,6 +96,12 @@ interface TimelinePanelProps {
   selectedKeyframe: SelectedKeyframeRef | null;
   canPaste?: boolean;
   canPasteAttributes?: boolean;
+  tracks?: TimelineTrack[];
+  scenes?: DirectorScene[];
+  shots?: DirectorShot[];
+  activeSceneId?: string | null;
+  activeShotId?: string | null;
+  activeSelectionScope?: 'scene' | 'shot';
   onSeek: (time: number) => void;
   onSelectLayer: (layerId: string | null, multi?: boolean) => void;
   onSelectKeyframe: (ref: SelectedKeyframeRef | null) => void;
@@ -106,6 +129,30 @@ interface TimelinePanelProps {
   ) => void;
   onUpdateClipRange: (layerId: string, patch: ClipDragPatch, commit: boolean) => void;
   onReorderLayer?: (layerId: string, targetDisplaySlot: number) => void;
+  onMoveClipToTrack?: (
+    layerId: string,
+    targetTrackId: string,
+    nextInPoint?: number,
+    commit?: boolean,
+  ) => void;
+  onAddTrack?: (kind: TimelineTrack['kind']) => void;
+  onDeleteTrack?: (trackId: string) => void;
+  onRenameTrack?: (trackId: string, name: string) => void;
+  onReorderTrack?: (trackId: string, targetIndex: number) => void;
+  onToggleTrackFlag?: (trackId: string, flag: 'locked' | 'visible' | 'muted' | 'solo') => void;
+  onSelectSceneOrShot?: (
+    startTime: number,
+    endTime: number,
+    sceneId?: string,
+    shotId?: string,
+    kind?: 'scene' | 'shot',
+  ) => void;
+  onDropAssetOnTimeline?: (
+    payload: DragAssetPayload | null,
+    files: File[],
+    dropTime: number,
+    trackId?: string,
+  ) => void;
   onDropTransitionOnClip?: (
     layerId: string,
     payload: TransitionDropPayload,
@@ -146,6 +193,13 @@ interface DragTooltipState {
   screenY: number;
 }
 
+interface TrackDropHighlight {
+  trackId: string;
+  trackName: string;
+  compatible: boolean;
+  reason?: string;
+}
+
 export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>(
   (
     {
@@ -157,6 +211,12 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       selectedKeyframe,
       canPaste = false,
       canPasteAttributes = false,
+      tracks: propTracks,
+      scenes: propScenes,
+      shots: propShots,
+      activeSceneId,
+      activeShotId,
+      activeSelectionScope,
       onSeek,
       onSelectLayer,
       onSelectKeyframe,
@@ -168,6 +228,14 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       onUpdateKeyframeEasing,
       onUpdateClipRange,
       onReorderLayer,
+      onMoveClipToTrack,
+      onAddTrack,
+      onDeleteTrack,
+      onRenameTrack,
+      onReorderTrack,
+      onToggleTrackFlag,
+      onSelectSceneOrShot,
+      onDropAssetOnTimeline,
       onDropTransitionOnClip,
       onAddKeyframeAtPlayhead,
       onSplitLayer,
@@ -196,24 +264,21 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
     const [settingsModalOpen, setSettingsModalOpen] = useState(false);
     const [isMiddlePanning, setIsMiddlePanning] = useState(false);
     const [isTouchDragging, setIsTouchDragging] = useState(false);
-    const [reorderDrag, setReorderDrag] = useState<{
-      layerId: string;
-      layerName: string;
-      fromDisplayIdx: number;
-      insertionSlot: number;
-      pointerY: number;
-    } | null>(null);
+    const [trackDropHighlight, setTrackDropHighlight] = useState<TrackDropHighlight | null>(null);
+    const [assetDropPreview, setAssetDropPreview] = useState<{ trackId: string; time: number } | null>(null);
+    const [editingTrackId, setEditingTrackId] = useState<string | null>(null);
+    const [editingTrackName, setEditingTrackName] = useState('');
     const [transitionDropHighlight, setTransitionDropHighlight] = useState<{
       layerId: string;
       zone: 'in' | 'out' | 'full';
     } | null>(null);
     const [labelColW, setLabelColW] = useState(() =>
-      typeof window !== 'undefined' && window.innerWidth < 640 ? 112 : 148,
+      typeof window !== 'undefined' && window.innerWidth < 640 ? 116 : 172,
     );
 
     useEffect(() => {
       const mq = window.matchMedia('(min-width: 640px)');
-      const update = () => setLabelColW(mq.matches ? 148 : 112);
+      const update = () => setLabelColW(mq.matches ? 172 : 116);
       update();
       mq.addEventListener('change', update);
       return () => mq.removeEventListener('change', update);
@@ -223,18 +288,9 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
     const graphRef = useRef<GraphEditorHandle>(null);
     const scrubStateRef = useRef<{ pointerId: number } | null>(null);
     const clipDragRef = useRef<ActiveClipDrag | null>(null);
+    const trackDropRef = useRef<TrackDropHighlight | null>(null);
+    const trackRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const windowDragCleanupRef = useRef<(() => void) | null>(null);
-    const layerRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
-    const rowReorderRef = useRef<{
-      pointerId: number;
-      layerId: string;
-      layerName: string;
-      fromDisplayIdx: number;
-      startX: number;
-      startY: number;
-      activated: boolean;
-      insertionSlot: number;
-    } | null>(null);
     const suppressLabelClickRef = useRef(false);
     const panDragRef = useRef<{
       startX: number;
@@ -284,8 +340,96 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       Math.round((project.duration + extraHeadroomSec) * pxPerSec),
     );
 
-    // Reverse layer order so top layer on stage appears at top of timeline
-    const orderedLayers = useMemo(() => [...project.layers].reverse(), [project.layers]);
+    const ensuredTrackState = useMemo(() => ensureProjectTracks(project), [project]);
+    const resolvedTracks = useMemo(() => {
+      const src = propTracks && propTracks.length > 0 ? propTracks : ensuredTrackState.tracks;
+      return [...src].sort((a, b) => {
+        const aIsObj = a.kind === 'object' ? 0 : 1;
+        const bIsObj = b.kind === 'object' ? 0 : 1;
+        if (aIsObj !== bIsObj) return aIsObj - bIsObj;
+        return a.order - b.order;
+      });
+    }, [propTracks, ensuredTrackState.tracks]);
+
+    const directorData = useMemo(() => ensureProjectDirectorData(project), [project]);
+    const resolvedScenes = propScenes ?? directorData.scenes;
+    const resolvedShots = propShots ?? directorData.shots;
+
+    const [thumbRefreshTick, setThumbRefreshTick] = useState(0);
+    const thumbRefreshTimerRef = useRef<number | null>(null);
+    useEffect(() => {
+      return () => {
+        if (thumbRefreshTimerRef.current !== null) {
+          window.clearTimeout(thumbRefreshTimerRef.current);
+        }
+      };
+    }, []);
+    const scheduleThumbRefresh = useMemo(
+      () => () => {
+        if (thumbRefreshTimerRef.current !== null) return;
+        thumbRefreshTimerRef.current = window.setTimeout(() => {
+          thumbRefreshTimerRef.current = null;
+          setThumbRefreshTick((t) => t + 1);
+        }, 80);
+      },
+      [],
+    );
+
+    const sceneThumbnails = useMemo(() => {
+      void thumbRefreshTick;
+      const map = new Map<string, string | null>();
+      for (const scene of resolvedScenes) {
+        const repTime = getRepresentativeTimeForScene(project, scene, resolvedShots);
+        const url = getCachedRangeThumbnail(
+          `scene:${scene.id}`,
+          project,
+          scene.startTime,
+          scene.duration,
+          repTime,
+          scheduleThumbRefresh,
+        );
+        map.set(scene.id, url);
+      }
+      return map;
+    }, [project, resolvedScenes, resolvedShots, thumbRefreshTick, scheduleThumbRefresh]);
+
+    const shotThumbnails = useMemo(() => {
+      void thumbRefreshTick;
+      const map = new Map<string, string | null>();
+      for (const shot of resolvedShots) {
+        const repTime = getRepresentativeTimeForRange(project, shot.startTime, shot.duration);
+        const url = getCachedRangeThumbnail(
+          `shot:${shot.id}`,
+          project,
+          shot.startTime,
+          shot.duration,
+          repTime,
+          scheduleThumbRefresh,
+        );
+        map.set(shot.id, url ?? shot.thumbnail ?? null);
+      }
+      return map;
+    }, [project, resolvedShots, thumbRefreshTick, scheduleThumbRefresh]);
+
+    const layersByTrackId = useMemo(() => {
+      const map = new Map<string, Layer[]>();
+      resolvedTracks.forEach((t) => map.set(t.id, []));
+      ensuredTrackState.layers.forEach((layer) => {
+        const tid = layer.trackId ?? resolvedTracks[0]?.id ?? '';
+        const list = map.get(tid);
+        if (list) list.push(layer);
+        else {
+          const fallbackTrack = resolvedTracks.find((t) => isTrackCompatibleWithLayer(t, layer));
+          if (fallbackTrack) {
+            map.get(fallbackTrack.id)?.push(layer);
+          }
+        }
+      });
+      return map;
+    }, [resolvedTracks, ensuredTrackState.layers]);
+
+    const objectTrackCount = resolvedTracks.filter((t) => t.kind === 'object').length;
+    const audioTrackCount = resolvedTracks.filter((t) => t.kind !== 'object').length;
 
     const tickSpec = useMemo(
       () => getAdaptiveTickStep(pxPerSec, project.duration, 88),
@@ -438,18 +582,6 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       }
     };
 
-    const computeLayerInsertionSlot = (clientY: number): number => {
-      for (let i = 0; i < orderedLayers.length; i++) {
-        const el = layerRowRefs.current[orderedLayers[i].id];
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (clientY < rect.top + rect.height * 0.5) {
-          return i;
-        }
-      }
-      return orderedLayers.length;
-    };
-
     const applyVerticalEdgeAutoScroll = (clientY: number) => {
       const scroller = scrollRef.current;
       if (!scroller) return;
@@ -459,95 +591,6 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       } else if (clientY > rect.bottom - 24) {
         scroller.scrollTop += 10;
       }
-    };
-
-    const beginLayerRowReorder = (
-      e: React.PointerEvent<HTMLElement>,
-      layer: Layer,
-      dispIndex: number,
-      immediate: boolean,
-    ) => {
-      if (!onReorderLayer) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      if (e.pointerType === 'touch' && scrollerTouchPointersRef.current.size >= 2) return;
-      e.stopPropagation();
-
-      const pointerId = e.pointerId;
-      const captureEl = e.currentTarget;
-      const initialSlot = dispIndex;
-
-      rowReorderRef.current = {
-        pointerId,
-        layerId: layer.id,
-        layerName: layer.name,
-        fromDisplayIdx: dispIndex,
-        startX: e.clientX,
-        startY: e.clientY,
-        activated: immediate,
-        insertionSlot: initialSlot,
-      };
-
-      if (immediate) {
-        cancelTouchHold();
-        if (e.pointerType === 'touch') setIsTouchDragging(true);
-        setReorderDrag({
-          layerId: layer.id,
-          layerName: layer.name,
-          fromDisplayIdx: dispIndex,
-          insertionSlot: initialSlot,
-          pointerY: e.clientY,
-        });
-      }
-
-      try {
-        captureEl.setPointerCapture(pointerId);
-      } catch {
-        // ignore
-      }
-
-      registerWindowPointerListeners(
-        pointerId,
-        (ev) => {
-          const drag = rowReorderRef.current;
-          if (!drag || drag.pointerId !== ev.pointerId) return;
-          const dy = Math.abs(ev.clientY - drag.startY);
-          const dx = Math.abs(ev.clientX - drag.startX);
-
-          if (!drag.activated) {
-            if (dy < 6 || dy < dx * 0.9) return;
-            drag.activated = true;
-            suppressLabelClickRef.current = true;
-            suppressTrackClickRef.current = true;
-            cancelTouchHold();
-            if (ev.pointerType === 'touch') setIsTouchDragging(true);
-          }
-
-          applyVerticalEdgeAutoScroll(ev.clientY);
-          const slot = computeLayerInsertionSlot(ev.clientY);
-          drag.insertionSlot = slot;
-          setReorderDrag({
-            layerId: drag.layerId,
-            layerName: drag.layerName,
-            fromDisplayIdx: drag.fromDisplayIdx,
-            insertionSlot: slot,
-            pointerY: ev.clientY,
-          });
-        },
-        () => {
-          const drag = rowReorderRef.current;
-          rowReorderRef.current = null;
-          setReorderDrag(null);
-          setIsTouchDragging(false);
-          if (drag?.activated) {
-            onReorderLayer(drag.layerId, drag.insertionSlot);
-            window.setTimeout(() => {
-              suppressLabelClickRef.current = false;
-              suppressTrackClickRef.current = false;
-            }, 140);
-          }
-        },
-        captureEl,
-      );
     };
 
     const resolveDropPayload = (e: React.DragEvent): TransitionDropPayload | null => {
@@ -839,13 +882,50 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       }
     };
 
-    // Clip resize / move pointer handlers
+    const findTrackDropTargetAtY = (
+      clientY: number,
+      baseLayer: Layer,
+      sourceTrackId: string | undefined,
+    ): TrackDropHighlight | null => {
+      for (const trk of resolvedTracks) {
+        const el = trackRowRefs.current[trk.id];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (clientY >= rect.top && clientY <= rect.bottom) {
+          if (trk.id === sourceTrackId) return null;
+          if (trk.locked) {
+            return {
+              trackId: trk.id,
+              trackName: trk.name,
+              compatible: false,
+              reason: 'Locked',
+            };
+          }
+          if (!isTrackCompatibleWithLayer(trk, baseLayer)) {
+            return {
+              trackId: trk.id,
+              trackName: trk.name,
+              compatible: false,
+              reason: baseLayer.type === 'audio' ? 'Audio clips stay on audio tracks' : 'Object clips require Object tracks',
+            };
+          }
+          return {
+            trackId: trk.id,
+            trackName: trk.name,
+            compatible: true,
+          };
+        }
+      }
+      return null;
+    };
+
+    // Clip resize / move pointer handlers (supports horizontal timeline move + vertical track-to-track transfer)
     const beginClipDrag = (
       e: React.PointerEvent<HTMLElement>,
       layer: Layer,
       handle: 'left' | 'right' | 'move',
+      layerTrackId?: string,
     ) => {
-      // Only primary left mouse button (or touch/pen) initiates clip dragging
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (e.pointerType === 'touch' && scrollerTouchPointersRef.current.size >= 2) return;
 
@@ -860,6 +940,8 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
         window.clearTimeout(touchHoldTimerRef.current);
         touchHoldTimerRef.current = window.setTimeout(() => {
           clipDragRef.current = null;
+          trackDropRef.current = null;
+          setTrackDropHighlight(null);
           windowDragCleanupRef.current?.();
           setIsTouchDragging(false);
           setDragTooltip(null);
@@ -879,11 +961,12 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
         onSelectLayer(layer.id, false);
       }
 
-      if (layer.locked) return;
+      if (isLayerEffectiveLocked(layer, resolvedTracks)) return;
       const scroller = scrollRef.current;
       const startScrollLeft = scroller?.scrollLeft ?? 0;
       const pointerId = e.pointerId;
       const captureEl = e.currentTarget;
+      const originTrackId = layerTrackId ?? layer.trackId;
 
       const initialPatch: ClipDragPatch = {
         inPoint: layer.inPoint,
@@ -894,6 +977,9 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       if (e.pointerType === 'touch') {
         setIsTouchDragging(true);
       }
+
+      trackDropRef.current = null;
+      setTrackDropHighlight(null);
 
       clipDragRef.current = {
         pointerId,
@@ -959,6 +1045,9 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
           }
 
           applyEdgeAutoScroll(ev.clientX);
+          if (drag.handle === 'move') {
+            applyVerticalEdgeAutoScroll(ev.clientY);
+          }
 
           const liveScroller = scrollRef.current;
           const scrollDelta = (liveScroller?.scrollLeft ?? 0) - drag.startScrollLeft;
@@ -966,33 +1055,29 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
           const state = latestDragStateRef.current;
           const deltaSeconds = dx / Math.max(0.5, state.pxPerSec);
 
-          if (drag.handle === 'move' && onReorderLayer) {
-            applyVerticalEdgeAutoScroll(ev.clientY);
-            const slot = computeLayerInsertionSlot(ev.clientY);
-            const fromIdx = orderedLayers.findIndex((l) => l.id === drag.layerId);
-            setReorderDrag({
-              layerId: drag.layerId,
-              layerName: drag.baseLayer.name,
-              fromDisplayIdx: fromIdx >= 0 ? fromIdx : 0,
-              insertionSlot: slot,
-              pointerY: ev.clientY,
-            });
-          }
+          // Hold Alt to temporarily disable snapping while dragging
+          const effectiveSnap = state.snapEnabled && !ev.altKey;
+          const clipLen = Math.max(0.1, drag.baseLayer.outPoint - drag.baseLayer.inPoint);
 
           const otherLayerPoints: number[] = [];
           project.layers.forEach((l) => {
             if (l.id !== drag.layerId) {
               otherLayerPoints.push(l.inPoint, l.outPoint);
+              if (drag.handle === 'move') {
+                // Allow right edge of dragged clip to snap cleanly to left/right edge of neighbor clips
+                if (l.inPoint - clipLen >= 0) otherLayerPoints.push(l.inPoint - clipLen);
+                if (l.outPoint - clipLen >= 0) otherLayerPoints.push(l.outPoint - clipLen);
+              }
             }
           });
           const snapTargets = [0, state.currentTime, drag.baseDuration, ...otherLayerPoints];
-          const snapThresholdSec = state.snapEnabled
-            ? Math.min(0.25, 8 / Math.max(1, state.pxPerSec))
+          const snapThresholdSec = effectiveSnap
+            ? Math.min(0.28, 10 / Math.max(1, state.pxPerSec))
             : 0;
 
           const patch = computeClipDragPatch(drag.baseLayer, drag.handle, deltaSeconds, {
             fps: state.fps,
-            snap: state.snapEnabled,
+            snap: effectiveSnap,
             compositionDuration: drag.baseDuration,
             snapTargets,
             snapThresholdSec,
@@ -1003,6 +1088,17 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
             Math.abs(patch.inPoint - drag.baseLayer.inPoint) > 0.001 ||
             Math.abs(patch.outPoint - drag.baseLayer.outPoint) > 0.001;
 
+          // Detect vertical track drop target when moving a clip
+          let activeTrackDrop: TrackDropHighlight | null = null;
+          if (drag.handle === 'move' && onMoveClipToTrack && resolvedTracks.length > 1) {
+            const verticalDist = Math.abs(ev.clientY - drag.startClientY);
+            if (verticalDist >= 8 || trackDropRef.current !== null) {
+              activeTrackDrop = findTrackDropTargetAtY(ev.clientY, drag.baseLayer, originTrackId);
+            }
+          }
+          trackDropRef.current = activeTrackDrop;
+          setTrackDropHighlight(activeTrackDrop);
+
           state.onUpdateClipRange(drag.layerId, patch, false);
 
           setDragTooltip({
@@ -1010,10 +1106,15 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
             duration: Math.max(0, patch.outPoint - patch.inPoint),
             inPoint: patch.inPoint,
             outPoint: patch.outPoint,
-            badge:
-              drag.baseLayer.type === 'video'
-                ? drag.baseLayer.content.endBehavior.toUpperCase()
-                : undefined,
+            badge: activeTrackDrop
+              ? activeTrackDrop.compatible
+                ? `→ ${activeTrackDrop.trackName}`
+                : activeTrackDrop.reason ?? 'Blocked'
+              : ev.altKey
+                ? 'FREE SNAP'
+                : drag.baseLayer.type === 'video'
+                  ? drag.baseLayer.content.endBehavior.toUpperCase()
+                  : undefined,
             screenX: ev.clientX,
             screenY: ev.clientY,
           });
@@ -1021,18 +1122,27 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
         () => {
           cancelTouchHold();
           const drag = clipDragRef.current;
-          const activeReorder = reorderDrag;
-          setReorderDrag(null);
+          const activeDrop = trackDropRef.current;
+          trackDropRef.current = null;
+          setTrackDropHighlight(null);
           setIsTouchDragging(false);
-          if (activeReorder && onReorderLayer) {
-            onReorderLayer(activeReorder.layerId, activeReorder.insertionSlot);
-          }
+          clipDragRef.current = null;
+          setDragTooltip(null);
           if (!drag) return;
+
+          if (
+            activeDrop &&
+            activeDrop.compatible &&
+            onMoveClipToTrack &&
+            activeDrop.trackId !== originTrackId
+          ) {
+            onMoveClipToTrack(drag.layerId, activeDrop.trackId, drag.latestPatch.inPoint, true);
+            return;
+          }
+
           if (drag.changed) {
             latestDragStateRef.current.onUpdateClipRange(drag.layerId, drag.latestPatch, true);
           }
-          clipDragRef.current = null;
-          setDragTooltip(null);
         },
         captureEl,
       );
@@ -1214,7 +1324,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                   onClick={() => setSnapEnabled((s) => !s)}
                   aria-pressed={snapEnabled}
                   aria-label="Toggle frame snapping"
-                  title={`Frame Snapping ${snapEnabled ? 'On' : 'Off'} (${fps} fps)`}
+                  title={`Snapping ${snapEnabled ? 'On' : 'Off'} (${fps} fps · Hold Alt while dragging to bypass)`}
                   className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
                     snapEnabled
                       ? 'bg-[#23E2B8]/15 border-[#23E2B8]/60 text-[#23E2B8]'
@@ -1224,6 +1334,30 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                   <Magnet className="w-3 h-3" />
                   <span className="hidden md:inline">Snap</span>
                 </button>
+                {onAddTrack && (
+                  <div className="hidden md:flex items-center gap-1 pl-1.5 border-l border-[#23314C]">
+                    <button
+                      type="button"
+                      data-testid="add-object-track-btn"
+                      onClick={() => onAddTrack('object')}
+                      title="Add Object Track"
+                      className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] hover:text-[#23E2B8] inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <Plus className="w-3 h-3 text-[#23E2B8]" />
+                      <span>Track</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="add-audio-track-btn"
+                      onClick={() => onAddTrack('sfx')}
+                      title="Add Audio Track"
+                      className="h-7 px-2 rounded-md bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] hover:text-[#34D399] inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      <Music className="w-3 h-3 text-[#34D399]" />
+                      <span>+Audio</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1433,6 +1567,173 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                 </div>
               </div>
 
+              {/* Scenes Track */}
+              {resolvedScenes.length > 0 && (
+                <div
+                  data-testid="timeline-scenes-track"
+                  className="flex h-11 shrink-0 border-b border-[#1A253B] bg-[#0B101C]"
+                >
+                  <div
+                    style={{ width: `${labelColW}px` }}
+                    className="sticky left-0 z-10 shrink-0 bg-[#0B101C] border-r border-[#23314C] px-2 flex items-center gap-1.5 text-[10px] text-[#F59E22] font-semibold uppercase tracking-wider"
+                  >
+                    <Film className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Scenes</span>
+                  </div>
+                  <div style={{ width: `${trackWidth}px` }} className="relative shrink-0">
+                    {resolvedScenes.map((scene) => {
+                      const sceneEnd = scene.startTime + scene.duration;
+                      const left = scene.startTime * pxPerSec;
+                      const width = Math.max(48, scene.duration * pxPerSec);
+                      const isActive =
+                        activeSceneId === scene.id &&
+                        (activeSelectionScope === 'scene' || !activeSelectionScope);
+                      const isParentOfActive = activeSceneId === scene.id;
+                      const accent = scene.color || '#F59E22';
+                      const thumbUrl = sceneThumbnails.get(scene.id) ?? null;
+                      return (
+                        <button
+                          key={scene.id}
+                          type="button"
+                          data-testid={`timeline-scene-card-${scene.id}`}
+                          data-active={isParentOfActive ? 'true' : 'false'}
+                          onClick={() => {
+                            onSeek(scene.startTime);
+                            onSelectSceneOrShot?.(scene.startTime, sceneEnd, scene.id, undefined, 'scene');
+                          }}
+                          style={{
+                            left: `${left}px`,
+                            width: `${width}px`,
+                            borderTopColor: accent,
+                          }}
+                          title={`${scene.name} (${scene.startTime.toFixed(1)}s – ${sceneEnd.toFixed(1)}s)`}
+                          className={`absolute top-1 bottom-1 rounded-md overflow-hidden border border-t-2 text-left transition-colors flex items-center gap-1.5 pr-1.5 ${
+                            isActive
+                              ? 'bg-[#F59E22]/20 border-[#F59E22] text-[#EEF2F7] shadow-sm'
+                              : isParentOfActive
+                                ? 'bg-[#192338] border-[#F59E22]/70 text-[#EEF2F7]'
+                                : 'bg-[#141D2F] border-[#2A3958] text-[#CBD5E1] hover:border-[#F59E22]/70'
+                          }`}
+                        >
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={scene.name}
+                              draggable={false}
+                              className="h-full aspect-video object-cover shrink-0 bg-[#090D16] border-r border-[#23314C]/70"
+                            />
+                          ) : (
+                            <div
+                              className="h-full w-1.5 shrink-0"
+                              style={{ backgroundColor: accent }}
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 flex flex-col justify-center leading-tight">
+                            <span className="text-[10px] font-semibold truncate">{scene.name}</span>
+                            <span className="text-[9px] font-mono text-[#93A3BD] truncate">
+                              {scene.duration.toFixed(1)}s
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Shots Track */}
+              {resolvedShots.length > 0 && (
+                <div
+                  data-testid="timeline-shots-track"
+                  className="flex h-10 shrink-0 border-b border-[#1A253B] bg-[#0B111E]"
+                >
+                  <div
+                    style={{ width: `${labelColW}px` }}
+                    className="sticky left-0 z-10 shrink-0 bg-[#0B111E] border-r border-[#23314C] px-2 flex items-center gap-1.5 text-[10px] text-[#38BDF8] font-semibold uppercase tracking-wider"
+                  >
+                    <Clapperboard className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Shots</span>
+                  </div>
+                  <div style={{ width: `${trackWidth}px` }} className="relative shrink-0">
+                    {/* Parent-scene background grouping strips */}
+                    {resolvedScenes.map((scene) => {
+                      const left = scene.startTime * pxPerSec;
+                      const width = Math.max(24, scene.duration * pxPerSec);
+                      const accent = scene.color || '#F59E22';
+                      return (
+                        <div
+                          key={`group-${scene.id}`}
+                          aria-hidden="true"
+                          style={{
+                            left: `${left}px`,
+                            width: `${width}px`,
+                            borderTopColor: accent,
+                          }}
+                          className="absolute top-0 bottom-0 border-t-2 border-r border-r-[#1E2B44]/80 bg-[#0E1627]/55 pointer-events-none"
+                        />
+                      );
+                    })}
+                    {resolvedShots.map((shot) => {
+                      const shotEnd = shot.startTime + shot.duration;
+                      const left = shot.startTime * pxPerSec;
+                      const width = Math.max(40, shot.duration * pxPerSec);
+                      const isActive = activeShotId === shot.id;
+                      const parentScene = resolvedScenes.find((sc) => sc.id === shot.sceneId);
+                      const parentAccent = parentScene?.color || '#38BDF8';
+                      const thumbUrl = shotThumbnails.get(shot.id) ?? shot.thumbnail ?? null;
+                      return (
+                        <button
+                          key={shot.id}
+                          type="button"
+                          data-testid={`timeline-shot-card-${shot.id}`}
+                          data-scene-id={shot.sceneId}
+                          data-active={isActive ? 'true' : 'false'}
+                          onClick={() => {
+                            onSeek(shot.startTime);
+                            onSelectSceneOrShot?.(
+                              shot.startTime,
+                              shotEnd,
+                              shot.sceneId,
+                              shot.id,
+                              'shot',
+                            );
+                          }}
+                          style={{
+                            left: `${left + 1}px`,
+                            width: `${Math.max(38, width - 2)}px`,
+                            borderLeftColor: parentAccent,
+                          }}
+                          title={`${shot.name} · Move: ${shot.cameraMoveId ?? 'none'} (${shot.startTime.toFixed(1)}s – ${shotEnd.toFixed(1)}s)`}
+                          className={`absolute top-1 bottom-1 rounded overflow-hidden border border-l-2 text-left transition-colors flex items-center gap-1 pr-1 ${
+                            isActive
+                              ? 'bg-[#38BDF8]/20 border-[#38BDF8] text-[#EEF2F7] shadow-sm'
+                              : 'bg-[#121D32] border-[#243756] text-[#93A3BD] hover:border-[#38BDF8]/70 hover:text-[#EEF2F7]'
+                          }`}
+                        >
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={shot.name}
+                              draggable={false}
+                              className="h-full aspect-video object-cover shrink-0 bg-[#090D16] border-r border-[#23314C]/70"
+                            />
+                          ) : null}
+                          <div className="min-w-0 flex-1 flex flex-col justify-center leading-tight">
+                            <span className="text-[10px] font-medium truncate">{shot.name}</span>
+                            <span className="text-[8.5px] font-mono text-[#7E92B0] truncate">
+                              {shot.duration.toFixed(1)}s
+                              {shot.cameraMoveId && shot.cameraMoveId !== 'none'
+                                ? ` · ${shot.cameraMoveId}`
+                                : ''}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Camera Track */}
               <div className="flex h-8 shrink-0 border-b border-[#1A253B] bg-[#0B111E]">
                 <div
@@ -1441,6 +1742,11 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                 >
                   <Camera className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Camera</span>
+                  {project.camera.cameraMove && project.camera.cameraMove.moveId !== 'none' && (
+                    <span className="ml-auto px-1 rounded bg-[#23E2B8]/15 text-[#23E2B8] text-[9px] font-mono truncate max-w-[60px]">
+                      {project.camera.cameraMove.moveId}
+                    </span>
+                  )}
                 </div>
                 <div
                   style={{ width: `${trackWidth}px` }}
@@ -1454,6 +1760,17 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                     style={{ width: `${project.duration * pxPerSec}px` }}
                     className="h-4 rounded-sm bg-[#13787C]/25 border border-[#23E2B8]/30"
                   />
+                  {project.camera.cameraMove && project.camera.cameraMove.moveId !== 'none' && (
+                    <div
+                      style={{
+                        left: `${project.camera.cameraMove.startTime * pxPerSec}px`,
+                        width: `${Math.max(20, (project.camera.cameraMove.endTime - project.camera.cameraMove.startTime) * pxPerSec)}px`,
+                      }}
+                      className="absolute h-4 rounded-sm bg-[#23E2B8]/25 border border-[#23E2B8]/70 px-1.5 flex items-center text-[9px] font-medium text-[#23E2B8] truncate pointer-events-none"
+                    >
+                      {project.camera.cameraMove.moveId}
+                    </div>
+                  )}
                   {(Object.keys(project.camera.keyframes) as CameraAnimatableProperty[]).map(
                     (prop) =>
                       (project.camera.keyframes[prop] ?? []).map((kf) => {
@@ -1486,155 +1803,211 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                 </div>
               </div>
 
-              {/* Layer Tracks */}
-              {orderedLayers.map((layer, dispIndex) => {
-                const isSelected = activeSelectedSet.has(layer.id);
-                const isBeingReordered = reorderDrag?.layerId === layer.id;
-                const showInsertTop =
-                  reorderDrag !== null &&
-                  reorderDrag.insertionSlot === dispIndex &&
-                  reorderDrag.fromDisplayIdx !== dispIndex &&
-                  reorderDrag.fromDisplayIdx !== dispIndex - 1;
-                const showInsertBottom =
-                  reorderDrag !== null &&
-                  dispIndex === orderedLayers.length - 1 &&
-                  reorderDrag.insertionSlot === orderedLayers.length &&
-                  reorderDrag.fromDisplayIdx !== orderedLayers.length - 1;
-                const clipDuration = Math.max(0, layer.outPoint - layer.inPoint);
-                const clipPx = Math.max(18, clipDuration * pxPerSec);
-                const videoSourceSpan =
-                  layer.type === 'video' ? getMaxVideoTrimDuration(layer.content) : 0;
-                const videoExtendsBeyondSource =
-                  layer.type === 'video' &&
-                  layer.content.endBehavior !== 'trim' &&
-                  clipDuration > videoSourceSpan + 0.05;
-                const sourcePx =
-                  layer.type === 'video'
-                    ? Math.min(clipPx, Math.max(6, videoSourceSpan * pxPerSec))
-                    : 0;
-
-                const clipLabel =
-                  layer.type === 'video' && layer.content.endBehavior !== 'trim'
-                    ? `${formatDurationCompact(clipDuration)} · ${
-                        layer.content.endBehavior === 'loop' ? 'Loop' : 'Freeze'
-                      }`
-                    : layer.type === 'audio' && layer.content.muted
-                      ? `${formatDurationCompact(clipDuration)} · Muted`
-                      : formatDurationCompact(clipDuration);
-
-                const inTransActive =
-                  layer.type !== 'audio' &&
-                  Boolean(layer.transition?.inType && layer.transition.inType !== 'none');
-                const outTransActive =
-                  layer.type !== 'audio' &&
-                  Boolean(layer.transition?.outType && layer.transition.outType !== 'none');
-                const activeDropZone =
-                  transitionDropHighlight?.layerId === layer.id
-                    ? transitionDropHighlight.zone
-                    : null;
+              {/* Multi-Track Lanes (Object & Audio Tracks — Clips Drag Horizontally & Vertically Between Tracks) */}
+              {resolvedTracks.map((trk, trackIdx) => {
+                const trackClips = layersByTrackId.get(trk.id) ?? [];
+                const isDropHovered = trackDropHighlight?.trackId === trk.id;
+                const isCompatibleDrop = isDropHovered && trackDropHighlight?.compatible;
+                const isBlockedDrop = isDropHovered && !trackDropHighlight?.compatible;
+                const isAudioTrack = trk.kind !== 'object';
+                const canDeleteThisTrack = isAudioTrack ? audioTrackCount > 1 : objectTrackCount > 1;
+                const hasSelectedClip = trackClips.some((c) => activeSelectedSet.has(c.id));
 
                 return (
                   <div
-                    key={layer.id}
+                    key={trk.id}
                     ref={(el) => {
-                      layerRowRefs.current[layer.id] = el;
+                      trackRowRefs.current[trk.id] = el;
                     }}
-                    data-testid={`timeline-layer-row-${layer.id}`}
-                    data-display-index={dispIndex}
-                    className={`relative flex shrink-0 ${rowHeightClass} scroll-mt-8 border-b border-[#1A253B] transition-colors ${
-                      isBeingReordered
-                        ? 'opacity-45 bg-[#1B2A46] ring-1 ring-inset ring-[#23E2B8]/70'
-                        : isSelected
-                          ? 'bg-[#162136]'
-                          : 'bg-[#0E1422] hover:bg-[#121A2B]'
-                    }`}
+                    data-testid={`timeline-track-row-${trk.id}`}
+                    data-track-row-id={trk.id}
+                    className={`group/track relative flex shrink-0 ${rowHeightClass} scroll-mt-8 border-b border-[#1A253B] transition-colors ${
+                      isCompatibleDrop
+                        ? 'bg-[#23E2B8]/15 ring-2 ring-inset ring-[#23E2B8]'
+                        : isBlockedDrop
+                          ? 'bg-[#EF4444]/10 ring-1 ring-inset ring-[#EF4444]/60'
+                          : hasSelectedClip
+                            ? 'bg-[#162136]'
+                            : 'bg-[#0E1422] hover:bg-[#121A2B]'
+                    } ${trk.locked ? 'opacity-80' : ''}`}
                   >
-                    {showInsertTop && (
-                      <div
-                        data-testid="layer-reorder-insertion-indicator"
-                        aria-hidden="true"
-                        className="absolute left-0 right-0 -top-[1.5px] h-[3px] bg-[#23E2B8] z-40 pointer-events-none shadow-[0_0_8px_rgba(35,226,184,0.9)]"
-                      >
-                        <span className="absolute left-1 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-[#23E2B8] border border-[#090D16]" />
-                      </div>
-                    )}
-                    {showInsertBottom && (
-                      <div
-                        data-testid="layer-reorder-insertion-indicator"
-                        aria-hidden="true"
-                        className="absolute left-0 right-0 -bottom-[1.5px] h-[3px] bg-[#23E2B8] z-40 pointer-events-none shadow-[0_0_8px_rgba(35,226,184,0.9)]"
-                      >
-                        <span className="absolute left-1 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-[#23E2B8] border border-[#090D16]" />
-                      </div>
-                    )}
-
+                    {/* Sticky Left Track Header */}
                     <div
                       style={{ width: `${labelColW}px` }}
-                      className={`sticky left-0 z-10 shrink-0 border-r border-[#23314C] flex items-center min-w-0 ${
-                        isSelected
-                          ? 'bg-[#162136] text-[#EEF2F7] font-medium'
-                          : 'bg-[#0E1422] text-[#CBD5E1]'
+                      className={`sticky left-0 z-10 shrink-0 border-r border-[#23314C] px-1.5 flex items-center gap-1 min-w-0 ${
+                        hasSelectedClip ? 'bg-[#162136] text-[#EEF2F7]' : 'bg-[#0E1422] text-[#CBD5E1]'
                       }`}
                     >
-                      {onReorderLayer && (
+                      <span
+                        className="w-1.5 h-5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor:
+                            trk.kind === 'voice'
+                              ? '#23E2B8'
+                              : trk.kind === 'music'
+                                ? '#34D399'
+                                : trk.kind === 'sfx'
+                                  ? '#F59E22'
+                                  : '#7DD3FC',
+                        }}
+                      />
+
+                      {isAudioTrack ? (
+                        trk.kind === 'voice' ? (
+                          <Mic className="w-3 h-3 text-[#23E2B8] shrink-0" />
+                        ) : trk.kind === 'music' ? (
+                          <Music className="w-3 h-3 text-[#34D399] shrink-0" />
+                        ) : (
+                          <Volume2 className="w-3 h-3 text-[#F59E22] shrink-0" />
+                        )
+                      ) : (
+                        <Layers className="w-3 h-3 text-[#7DD3FC] shrink-0" />
+                      )}
+
+                      {editingTrackId === trk.id ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingTrackName}
+                          onChange={(e) => setEditingTrackName(e.target.value)}
+                          onBlur={() => {
+                            if (editingTrackName.trim()) {
+                              onRenameTrack?.(trk.id, editingTrackName.trim());
+                            }
+                            setEditingTrackId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              if (editingTrackName.trim()) {
+                                onRenameTrack?.(trk.id, editingTrackName.trim());
+                              }
+                              setEditingTrackId(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingTrackId(null);
+                            }
+                          }}
+                          className="flex-1 min-w-0 h-5 px-1 rounded bg-[#090D16] border border-[#23E2B8] text-[11px] text-[#EEF2F7] focus:outline-none"
+                        />
+                      ) : (
                         <button
                           type="button"
-                          data-testid={`layer-row-handle-${layer.id}`}
-                          aria-label={`Drag to reorder ${layer.name}`}
-                          title="Drag vertically to reorder layer"
-                          onPointerDown={(e) => beginLayerRowReorder(e, layer, dispIndex, true)}
-                          onClick={(e) => e.stopPropagation()}
-                          className="h-full px-1 sm:px-1.5 flex items-center justify-center text-[#5E708F] hover:text-[#23E2B8] cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
+                          onDoubleClick={() => {
+                            if (!onRenameTrack) return;
+                            setEditingTrackId(trk.id);
+                            setEditingTrackName(trk.name);
+                          }}
+                          onClick={() => {
+                            if (trackClips[0]) {
+                              onSelectLayer(trackClips[0].id, false);
+                            }
+                          }}
+                          title={`${trk.name} (double-click to rename)`}
+                          className="flex-1 min-w-0 text-left text-[11px] font-medium truncate hover:text-[#23E2B8]"
                         >
-                          <GripVertical className="w-3.5 h-3.5" />
+                          {trk.name}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        data-testid={`timeline-layer-label-${layer.id}`}
-                        onPointerDown={(e) => beginLayerRowReorder(e, layer, dispIndex, false)}
-                        onClick={(e) => {
-                          if (suppressLabelClickRef.current) return;
-                          onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey);
-                        }}
-                        className="flex-1 min-w-0 h-full pr-2 pl-0.5 flex items-center gap-1.5 text-xs text-left truncate touch-none select-none"
-                      >
-                        {layer.type === 'text' ? (
-                          <Type className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
-                        ) : layer.type === 'shape' ? (
-                          <Diamond className="w-3.5 h-3.5 text-[#F59E22] shrink-0" />
-                        ) : layer.type === 'video' ? (
-                          <Film className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
-                        ) : layer.type === 'audio' ? (
-                          <Music className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
-                        ) : layer.type === 'composition' ? (
-                          <Layers className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
-                        ) : layer.type === 'stickman' ? (
-                          <PersonStanding className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
+
+                      {/* Compact Track Flags & Reorder */}
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {isAudioTrack ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onToggleTrackFlag?.(trk.id, 'muted')}
+                              aria-label={`Mute ${trk.name}`}
+                              aria-pressed={trk.muted}
+                              title="Mute track"
+                              className={`w-4 h-4 rounded text-[9px] font-bold flex items-center justify-center ${
+                                trk.muted
+                                  ? 'bg-[#EF4444]/25 text-[#FCA5A5]'
+                                  : 'text-[#64748B] hover:text-[#EEF2F7]'
+                              }`}
+                            >
+                              M
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onToggleTrackFlag?.(trk.id, 'solo')}
+                              aria-label={`Solo ${trk.name}`}
+                              aria-pressed={trk.solo}
+                              title="Solo track"
+                              className={`w-4 h-4 rounded text-[9px] font-bold flex items-center justify-center ${
+                                trk.solo
+                                  ? 'bg-[#F59E22]/30 text-[#F59E22]'
+                                  : 'text-[#64748B] hover:text-[#EEF2F7]'
+                              }`}
+                            >
+                              S
+                            </button>
+                          </>
                         ) : (
-                          <ImageIcon className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
-                        )}
-                        <span className="truncate">{layer.name}</span>
-                        {layer.groupId && (
-                          <span
-                            title="Grouped layer"
-                            className="ml-auto shrink-0 px-1 rounded bg-[#23E2B8]/15 text-[#23E2B8] font-mono text-[9px] leading-tight"
+                          <button
+                            type="button"
+                            onClick={() => onToggleTrackFlag?.(trk.id, 'visible')}
+                            aria-label={trk.visible ? `Hide ${trk.name}` : `Show ${trk.name}`}
+                            title={trk.visible ? 'Hide track' : 'Show track'}
+                            className="w-4 h-4 rounded flex items-center justify-center text-[#64748B] hover:text-[#EEF2F7]"
                           >
-                            GRP
-                          </span>
+                            {trk.visible ? <Eye className="w-2.5 h-2.5" /> : <EyeOff className="w-2.5 h-2.5 text-[#F59E22]" />}
+                          </button>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleTrackFlag?.(trk.id, 'locked')}
+                          aria-label={trk.locked ? `Unlock ${trk.name}` : `Lock ${trk.name}`}
+                          title={trk.locked ? 'Unlock track' : 'Lock track'}
+                          className="w-4 h-4 rounded flex items-center justify-center text-[#64748B] hover:text-[#EEF2F7]"
+                        >
+                          {trk.locked ? (
+                            <Lock className="w-2.5 h-2.5 text-[#F59E22]" />
+                          ) : (
+                            <Unlock className="w-2.5 h-2.5 opacity-60 group-hover/track:opacity-100" />
+                          )}
+                        </button>
+                        {onReorderTrack && (
+                          <div className="hidden group-hover/track:flex items-center">
+                            <button
+                              type="button"
+                              disabled={trackIdx === 0}
+                              onClick={() => onReorderTrack(trk.id, Math.max(0, trackIdx - 1))}
+                              aria-label={`Move ${trk.name} up`}
+                              className="w-3.5 h-4 flex items-center justify-center text-[#64748B] hover:text-[#23E2B8] disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-2.5 h-2.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={trackIdx === resolvedTracks.length - 1}
+                              onClick={() =>
+                                onReorderTrack(trk.id, Math.min(resolvedTracks.length - 1, trackIdx + 1))
+                              }
+                              aria-label={`Move ${trk.name} down`}
+                              className="w-3.5 h-4 flex items-center justify-center text-[#64748B] hover:text-[#23E2B8] disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        )}
+                        {canDeleteThisTrack && onDeleteTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteTrack(trk.id)}
+                            aria-label={`Delete ${trk.name}`}
+                            title="Delete track"
+                            className="hidden group-hover/track:flex w-4 h-4 rounded items-center justify-center text-[#64748B] hover:text-[#EF4444]"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
+                    {/* Track Lane Body */}
                     <div
                       style={{ width: `${trackWidth}px` }}
-                      data-testid={`timeline-layer-track-${layer.id}`}
+                      data-testid={`timeline-track-lane-${trk.id}`}
                       className="relative shrink-0"
-                      onPointerDown={(e) => {
-                        const target = e.target as HTMLElement;
-                        if (target.closest('[data-clip-bar="true"]') || target.closest('button')) return;
-                        beginLayerRowReorder(e, layer, dispIndex, false);
-                      }}
                       onClick={(e) => {
                         if (
                           e.button !== 0 ||
@@ -1644,230 +2017,333 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                         ) {
                           return;
                         }
-                        onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey);
                         onSeek(clientXToTime(e.clientX, e.currentTarget));
                       }}
+                      onDragOver={(e) => {
+                        if (!onDropAssetOnTimeline || trk.locked) return;
+                        const hasAsset = e.dataTransfer?.types?.includes(ASSET_DND_MIME);
+                        const hasFiles = e.dataTransfer?.types?.includes('Files');
+                        if (!hasAsset && !hasFiles) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        setAssetDropPreview({
+                          trackId: trk.id,
+                          time: clientXToTime(e.clientX, e.currentTarget),
+                        });
+                      }}
+                      onDragLeave={() => {
+                        if (assetDropPreview?.trackId === trk.id) {
+                          setAssetDropPreview(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        setAssetDropPreview(null);
+                        if (!onDropAssetOnTimeline || trk.locked) return;
+                        const raw = e.dataTransfer?.getData(ASSET_DND_MIME);
+                        let payload: DragAssetPayload | null = null;
+                        if (raw) {
+                          try {
+                            payload = JSON.parse(raw) as DragAssetPayload;
+                          } catch {
+                            payload = null;
+                          }
+                        }
+                        const files = Array.from(e.dataTransfer?.files ?? []);
+                        if (!payload && files.length === 0) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onDropAssetOnTimeline(
+                          payload,
+                          files,
+                          clientXToTime(e.clientX, e.currentTarget),
+                          trk.id,
+                        );
+                      }}
                     >
-                      {/* Composition end faint guide line */}
+                      {/* Composition end guide line */}
                       <div
                         style={{ left: `${project.duration * pxPerSec}px` }}
                         className="absolute top-0 bottom-0 w-px bg-[#23E2B8]/25 pointer-events-none"
                       />
 
-                      {/* Draggable Clip Bar with Left & Right Resize Handles + Transition Drop Target */}
-                      <div
-                        data-testid={`clip-bar-${layer.id}`}
-                        data-clip-bar="true"
-                        data-selected={isSelected ? 'true' : 'false'}
-                        style={{
-                          left: `${layer.inPoint * pxPerSec}px`,
-                          width: `${clipPx}px`,
-                        }}
-                        onPointerDown={(e) => beginClipDrag(e, layer, 'move')}
-                        onClick={(e) => e.stopPropagation()}
-                        onDragOver={(e) => {
-                          if (layer.type === 'audio' || !onDropTransitionOnClip) return;
-                          const payload = resolveDropPayload(e);
-                          const hasMime = e.dataTransfer?.types?.includes(TRANSITION_DND_MIME);
-                          if (!payload && !hasMime) return;
-                          e.preventDefault();
-                          e.dataTransfer.dropEffect = 'copy';
-                          const zone = resolveDropZone(e, payload);
-                          if (
-                            transitionDropHighlight?.layerId !== layer.id ||
-                            transitionDropHighlight.zone !== zone
-                          ) {
-                            setTransitionDropHighlight({ layerId: layer.id, zone });
-                          }
-                        }}
-                        onDragLeave={() => {
-                          if (transitionDropHighlight?.layerId === layer.id) {
-                            setTransitionDropHighlight(null);
-                          }
-                        }}
-                        onDrop={(e) => {
-                          setTransitionDropHighlight(null);
-                          if (layer.type === 'audio' || !onDropTransitionOnClip) return;
-                          const payload = resolveDropPayload(e);
-                          if (!payload) return;
-                          e.preventDefault();
-                          e.stopPropagation();
-                          const zone = resolveDropZone(e, payload);
-                          onDropTransitionOnClip(layer.id, payload, zone);
-                        }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          openClipMenu(e.clientX, e.clientY, layer);
-                        }}
-                        title={`${layer.name} · ${formatDurationCompact(clipDuration)} (${formatTimecode(layer.inPoint, fps)} – ${formatTimecode(layer.outPoint, fps)})`}
-                        className={`group absolute ${clipBandClass} z-[5] rounded-[4px] border overflow-hidden flex items-center touch-none select-none [-webkit-touch-callout:none] ${
-                          layer.locked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
-                        } ${
-                          layer.type === 'video'
-                            ? isSelected
-                              ? 'bg-[#312456]/85 border-[#A78BFA]'
-                              : 'bg-[#251B42]/80 border-[#6D54B0]'
-                            : layer.type === 'audio'
-                              ? isSelected
-                                ? 'bg-[#0F3D31]/90 border-[#34D399]'
-                                : 'bg-[#0C2D25]/85 border-[#1D7C5F]'
-                              : layer.type === 'composition'
-                                ? isSelected
-                                  ? 'bg-[#123752]/90 border-[#38BDF8]'
-                                  : 'bg-[#0F2A40]/85 border-[#25668F]'
-                                : layer.type === 'image'
-                                  ? isSelected
-                                    ? 'bg-[#163659]/85 border-[#38BDF8]'
-                                    : 'bg-[#152842]/80 border-[#2B547E]'
-                                  : isSelected
-                                    ? 'bg-[#1C2F66]/80 border-[#23E2B8]/75'
-                                    : 'bg-[#182338] border-[#2A3B59]'
-                        } ${layer.visible ? '' : 'opacity-40'} ${
-                          activeDropZone ? 'ring-2 ring-[#23E2B8]' : ''
-                        }`}
-                      >
-                        {/* Drop Zone Visual Overlay */}
-                        {activeDropZone === 'in' && (
-                          <div className="absolute inset-y-0 left-0 w-1/2 bg-[#23E2B8]/35 border-r border-[#23E2B8] pointer-events-none z-[7]" />
-                        )}
-                        {activeDropZone === 'out' && (
-                          <div className="absolute inset-y-0 right-0 w-1/2 bg-[#F59E22]/35 border-l border-[#F59E22] pointer-events-none z-[7]" />
-                        )}
-                        {activeDropZone === 'full' && (
-                          <div className="absolute inset-0 bg-[#23E2B8]/30 pointer-events-none z-[7]" />
-                        )}
-
-                        {/* Audio waveform bars inside audio clip */}
-                        {layer.type === 'audio' && (
-                          <div
-                            aria-hidden="true"
-                            className="absolute inset-0 flex items-center justify-between gap-[1px] px-2 opacity-40 pointer-events-none"
-                          >
-                            {layer.content.peaks.slice(0, 36).map((pk, idx) => (
-                              <span
-                                key={idx}
-                                style={{ height: `${Math.round(pk * 82)}%` }}
-                                className="flex-1 min-w-[1px] max-w-[3px] rounded-full bg-[#34D399]"
-                              />
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Extended loop / freeze region marker for video clips */}
-                        {videoExtendsBeyondSource && layer.type === 'video' && (
-                          <div
-                            style={{ left: `${sourcePx}px` }}
-                            className={`absolute inset-y-0 right-0 pointer-events-none border-l border-dashed ${
-                              layer.content.endBehavior === 'loop'
-                                ? 'border-[#23E2B8]/80 bg-[#23E2B8]/10'
-                                : 'border-[#F59E22]/80 bg-[#F59E22]/10'
-                            }`}
-                          />
-                        )}
-
-                        {/* Active In / Out Transition Badges */}
-                        {inTransActive && layer.transition && (
-                          <span
-                            data-testid={`clip-trans-in-${layer.id}`}
-                            title={`In: ${getTransitionPresetMeta(layer.transition.inType).label} (${layer.transition.inDuration.toFixed(1)}s)`}
-                            className="relative z-[2] ml-3 px-1 rounded bg-[#23E2B8]/25 border border-[#23E2B8]/60 text-[8px] font-mono uppercase text-[#23E2B8] leading-tight shrink-0 pointer-events-none"
-                          >
-                            In:{getTransitionPresetMeta(layer.transition.inType).label.split(' ')[0]}
-                          </span>
-                        )}
-
-                        {/* Clip duration label when wide enough */}
-                        {clipPx >= 56 && (
-                          <span className="relative z-[1] px-2 text-[10px] font-mono tabular-nums text-[#E2E8F0]/90 truncate pointer-events-none">
-                            {clipLabel}
-                          </span>
-                        )}
-
-                        {outTransActive && layer.transition && (
-                          <span
-                            data-testid={`clip-trans-out-${layer.id}`}
-                            title={`Out: ${getTransitionPresetMeta(layer.transition.outType).label} (${layer.transition.outDuration.toFixed(1)}s)`}
-                            className="relative z-[2] ml-auto mr-3 px-1 rounded bg-[#F59E22]/25 border border-[#F59E22]/60 text-[8px] font-mono uppercase text-[#F59E22] leading-tight shrink-0 pointer-events-none"
-                          >
-                            Out:{getTransitionPresetMeta(layer.transition.outType).label.split(' ')[0]}
-                          </span>
-                        )}
-
-                        {/* Left Resize Handle */}
-                        <button
-                          type="button"
-                          data-testid={`clip-handle-left-${layer.id}`}
-                          aria-label={`Trim start of ${layer.name}`}
-                          disabled={layer.locked}
-                          onClick={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => beginClipDrag(e, layer, 'left')}
-                          className={`absolute left-0 top-0 bottom-0 ${
-                            clipPx < 56 ? 'w-2.5 sm:w-2' : 'w-4 sm:w-3'
-                          } z-[8] flex items-center justify-center touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize transition-colors ${
-                            isSelected
-                              ? 'bg-[#23E2B8]/40 hover:bg-[#23E2B8]/75'
-                              : 'bg-white/0 group-hover:bg-white/15 hover:bg-[#23E2B8]/65'
-                          } disabled:cursor-not-allowed`}
+                      {/* Clear Drop Indicator When Dragging a Clip Vertically Onto This Track */}
+                      {isDropHovered && (
+                        <div
+                          data-testid="track-drop-indicator"
+                          className={`sticky left-2 top-1/2 -translate-y-1/2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold z-30 pointer-events-none shadow-lg ${
+                            isCompatibleDrop
+                              ? 'bg-[#23E2B8] text-[#090D16]'
+                              : 'bg-[#EF4444] text-white'
+                          }`}
                         >
-                          <span className="w-[2px] h-2.5 rounded-full bg-[#EEF2F7]/90 pointer-events-none" />
-                        </button>
-
-                        {/* Right Resize Handle */}
-                        <button
-                          type="button"
-                          data-testid={`clip-handle-right-${layer.id}`}
-                          aria-label={`Extend or shorten end of ${layer.name}`}
-                          disabled={layer.locked}
-                          onClick={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => beginClipDrag(e, layer, 'right')}
-                          className={`absolute right-0 top-0 bottom-0 ${
-                            clipPx < 56 ? 'w-2.5 sm:w-2' : 'w-4 sm:w-3'
-                          } z-[8] flex items-center justify-center touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize transition-colors ${
-                            isSelected
-                              ? 'bg-[#23E2B8]/40 hover:bg-[#23E2B8]/75'
-                              : 'bg-white/0 group-hover:bg-white/15 hover:bg-[#23E2B8]/65'
-                          } disabled:cursor-not-allowed`}
-                        >
-                          <span className="w-[2px] h-2.5 rounded-full bg-[#EEF2F7]/90 pointer-events-none" />
-                        </button>
-                      </div>
-
-                      {/* Layer Keyframe Diamonds */}
-                      {(Object.keys(layer.keyframes) as LayerAnimatableProperty[]).map((prop) =>
-                        (layer.keyframes[prop] ?? []).map((kf) => {
-                          const isActive =
-                            selectedKeyframe?.target === 'layer' &&
-                            selectedKeyframe.layerId === layer.id &&
-                            selectedKeyframe.keyframeId === kf.id;
-                          return (
-                            <button
-                              key={kf.id}
-                              type="button"
-                              aria-label={`${layer.name} ${prop} keyframe at ${kf.time.toFixed(1)}s`}
-                              title={`${layer.name} · ${prop}: ${kf.value} @ ${kf.time.toFixed(2)}s (${kf.easing})`}
-                              style={{ left: `${kf.time * pxPerSec}px` }}
-                              onPointerDown={(e) =>
-                                handleKfPointerDown(
-                                  e,
-                                  {
-                                    target: 'layer',
-                                    layerId: layer.id,
-                                    property: prop,
-                                    keyframeId: kf.id,
-                                  },
-                                  kf.time,
-                                )
-                              }
-                              className={`absolute bottom-[3px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 rounded-[1.5px] border touch-none select-none [-webkit-touch-callout:none] after:content-[''] after:absolute after:-inset-2.5 transition-transform hover:scale-125 ${
-                                isActive
-                                  ? 'bg-[#FFFFFF] border-[#F59E22] scale-125 z-20'
-                                  : 'bg-[#F59E22] border-[#090D16] z-10'
-                              }`}
-                            />
-                          );
-                        }),
+                          <span>
+                            {isCompatibleDrop
+                              ? `Drop on ${trk.name}`
+                              : trackDropHighlight?.reason ?? 'Cannot drop here'}
+                          </span>
+                        </div>
                       )}
+
+                      {/* Asset Drop Insertion Time Marker */}
+                      {assetDropPreview?.trackId === trk.id && (
+                        <div
+                          style={{ left: `${assetDropPreview.time * pxPerSec}px` }}
+                          className="absolute top-0 bottom-0 w-0.5 bg-[#23E2B8] shadow-[0_0_8px_#23E2B8] pointer-events-none z-30"
+                        />
+                      )}
+
+                      {/* Clips Belonging to This Track */}
+                      {trackClips.map((layer) => {
+                        const isSelected = activeSelectedSet.has(layer.id);
+                        const locked = isLayerEffectiveLocked(layer, resolvedTracks);
+                        const clipDuration = Math.max(0, layer.outPoint - layer.inPoint);
+                        const clipPx = Math.max(18, clipDuration * pxPerSec);
+                        const videoSourceSpan =
+                          layer.type === 'video' ? getMaxVideoTrimDuration(layer.content) : 0;
+                        const videoExtendsBeyondSource =
+                          layer.type === 'video' &&
+                          layer.content.endBehavior !== 'trim' &&
+                          clipDuration > videoSourceSpan + 0.05;
+                        const sourcePx =
+                          layer.type === 'video'
+                            ? Math.min(clipPx, Math.max(6, videoSourceSpan * pxPerSec))
+                            : 0;
+
+                        const clipLabel =
+                          layer.type === 'video' && layer.content.endBehavior !== 'trim'
+                            ? `${layer.name} · ${formatDurationCompact(clipDuration)} (${
+                                layer.content.endBehavior === 'loop' ? 'Loop' : 'Freeze'
+                              })`
+                            : layer.type === 'audio' && (layer.content.muted || trk.muted)
+                              ? `${layer.name} · Muted`
+                              : `${layer.name} · ${formatDurationCompact(clipDuration)}`;
+
+                        const inTransActive =
+                          layer.type !== 'audio' &&
+                          Boolean(layer.transition?.inType && layer.transition.inType !== 'none');
+                        const outTransActive =
+                          layer.type !== 'audio' &&
+                          Boolean(layer.transition?.outType && layer.transition.outType !== 'none');
+                        const activeDropZone =
+                          transitionDropHighlight?.layerId === layer.id
+                            ? transitionDropHighlight.zone
+                            : null;
+
+                        return (
+                          <React.Fragment key={layer.id}>
+                            <div
+                              data-testid={`clip-bar-${layer.id}`}
+                              data-clip-bar="true"
+                              data-track-id={trk.id}
+                              data-selected={isSelected ? 'true' : 'false'}
+                              style={{
+                                left: `${layer.inPoint * pxPerSec}px`,
+                                width: `${clipPx}px`,
+                              }}
+                              onPointerDown={(e) => beginClipDrag(e, layer, 'move', trk.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey);
+                              }}
+                              onDragOver={(e) => {
+                                if (layer.type === 'audio' || !onDropTransitionOnClip) return;
+                                const payload = resolveDropPayload(e);
+                                const hasMime = e.dataTransfer?.types?.includes(TRANSITION_DND_MIME);
+                                if (!payload && !hasMime) return;
+                                e.preventDefault();
+                                e.dataTransfer.dropEffect = 'copy';
+                                const zone = resolveDropZone(e, payload);
+                                if (
+                                  transitionDropHighlight?.layerId !== layer.id ||
+                                  transitionDropHighlight.zone !== zone
+                                ) {
+                                  setTransitionDropHighlight({ layerId: layer.id, zone });
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (transitionDropHighlight?.layerId === layer.id) {
+                                  setTransitionDropHighlight(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                setTransitionDropHighlight(null);
+                                if (layer.type === 'audio' || !onDropTransitionOnClip) return;
+                                const payload = resolveDropPayload(e);
+                                if (!payload) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                const zone = resolveDropZone(e, payload);
+                                onDropTransitionOnClip(layer.id, payload, zone);
+                              }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                openClipMenu(e.clientX, e.clientY, layer);
+                              }}
+                              title={`${layer.name} · ${formatDurationCompact(clipDuration)} (${formatTimecode(layer.inPoint, fps)} – ${formatTimecode(layer.outPoint, fps)})`}
+                              className={`group absolute ${clipBandClass} z-[5] rounded-[4px] border overflow-hidden flex items-center touch-none select-none [-webkit-touch-callout:none] ${
+                                locked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
+                              } ${
+                                layer.type === 'video'
+                                  ? isSelected
+                                    ? 'bg-[#312456]/90 border-[#A78BFA]'
+                                    : 'bg-[#251B42]/85 border-[#6D54B0]'
+                                  : layer.type === 'audio'
+                                    ? isSelected
+                                      ? 'bg-[#0F3D31]/90 border-[#34D399]'
+                                      : 'bg-[#0C2D25]/85 border-[#1D7C5F]'
+                                    : layer.type === 'composition'
+                                      ? isSelected
+                                        ? 'bg-[#123752]/90 border-[#38BDF8]'
+                                        : 'bg-[#0F2A40]/85 border-[#25668F]'
+                                      : layer.type === 'image'
+                                        ? isSelected
+                                          ? 'bg-[#163659]/90 border-[#38BDF8]'
+                                          : 'bg-[#152842]/85 border-[#2B547E]'
+                                        : isSelected
+                                          ? 'bg-[#1C2F66]/85 border-[#23E2B8]'
+                                          : 'bg-[#182338] border-[#2A3B59]'
+                              } ${layer.visible && trk.visible ? '' : 'opacity-40'} ${
+                                activeDropZone ? 'ring-2 ring-[#23E2B8]' : ''
+                              }`}
+                            >
+                              {activeDropZone === 'in' && (
+                                <div className="absolute inset-y-0 left-0 w-1/2 bg-[#23E2B8]/35 border-r border-[#23E2B8] pointer-events-none z-[7]" />
+                              )}
+                              {activeDropZone === 'out' && (
+                                <div className="absolute inset-y-0 right-0 w-1/2 bg-[#F59E22]/35 border-l border-[#F59E22] pointer-events-none z-[7]" />
+                              )}
+                              {activeDropZone === 'full' && (
+                                <div className="absolute inset-0 bg-[#23E2B8]/30 pointer-events-none z-[7]" />
+                              )}
+
+                              {layer.type === 'audio' && (
+                                <div
+                                  aria-hidden="true"
+                                  className="absolute inset-0 flex items-center justify-between gap-[1px] px-2 opacity-40 pointer-events-none"
+                                >
+                                  {layer.content.peaks.slice(0, 36).map((pk, idx) => (
+                                    <span
+                                      key={idx}
+                                      style={{ height: `${Math.round(pk * 82)}%` }}
+                                      className="flex-1 min-w-[1px] max-w-[3px] rounded-full bg-[#34D399]"
+                                    />
+                                  ))}
+                                </div>
+                              )}
+
+                              {videoExtendsBeyondSource && layer.type === 'video' && (
+                                <div
+                                  style={{ left: `${sourcePx}px` }}
+                                  className={`absolute inset-y-0 right-0 pointer-events-none border-l border-dashed ${
+                                    layer.content.endBehavior === 'loop'
+                                      ? 'border-[#23E2B8]/80 bg-[#23E2B8]/10'
+                                      : 'border-[#F59E22]/80 bg-[#F59E22]/10'
+                                  }`}
+                                />
+                              )}
+
+                              {inTransActive && layer.transition && (
+                                <span
+                                  data-testid={`clip-trans-in-${layer.id}`}
+                                  title={`In: ${getTransitionPresetMeta(layer.transition.inType).label} (${layer.transition.inDuration.toFixed(1)}s)`}
+                                  className="relative z-[2] ml-3 px-1 rounded bg-[#23E2B8]/25 border border-[#23E2B8]/60 text-[8px] font-mono uppercase text-[#23E2B8] leading-tight shrink-0 pointer-events-none"
+                                >
+                                  In:{getTransitionPresetMeta(layer.transition.inType).label.split(' ')[0]}
+                                </span>
+                              )}
+
+                              {clipPx >= 48 && (
+                                <span className="relative z-[1] px-2 text-[10px] font-medium text-[#E2E8F0] truncate pointer-events-none">
+                                  {clipLabel}
+                                </span>
+                              )}
+
+                              {outTransActive && layer.transition && (
+                                <span
+                                  data-testid={`clip-trans-out-${layer.id}`}
+                                  title={`Out: ${getTransitionPresetMeta(layer.transition.outType).label} (${layer.transition.outDuration.toFixed(1)}s)`}
+                                  className="relative z-[2] ml-auto mr-3 px-1 rounded bg-[#F59E22]/25 border border-[#F59E22]/60 text-[8px] font-mono uppercase text-[#F59E22] leading-tight shrink-0 pointer-events-none"
+                                >
+                                  Out:{getTransitionPresetMeta(layer.transition.outType).label.split(' ')[0]}
+                                </span>
+                              )}
+
+                              <button
+                                type="button"
+                                data-testid={`clip-handle-left-${layer.id}`}
+                                aria-label={`Trim start of ${layer.name}`}
+                                disabled={locked}
+                                onClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => beginClipDrag(e, layer, 'left', trk.id)}
+                                className={`absolute left-0 top-0 bottom-0 ${
+                                  clipPx < 56 ? 'w-2.5 sm:w-2' : 'w-4 sm:w-3'
+                                } z-[8] flex items-center justify-center touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#23E2B8]/40 hover:bg-[#23E2B8]/75'
+                                    : 'bg-white/0 group-hover:bg-white/15 hover:bg-[#23E2B8]/65'
+                                } disabled:cursor-not-allowed`}
+                              >
+                                <span className="w-[2px] h-2.5 rounded-full bg-[#EEF2F7]/90 pointer-events-none" />
+                              </button>
+
+                              <button
+                                type="button"
+                                data-testid={`clip-handle-right-${layer.id}`}
+                                aria-label={`Extend or shorten end of ${layer.name}`}
+                                disabled={locked}
+                                onClick={(e) => e.stopPropagation()}
+                                onPointerDown={(e) => beginClipDrag(e, layer, 'right', trk.id)}
+                                className={`absolute right-0 top-0 bottom-0 ${
+                                  clipPx < 56 ? 'w-2.5 sm:w-2' : 'w-4 sm:w-3'
+                                } z-[8] flex items-center justify-center touch-none select-none [-webkit-touch-callout:none] cursor-ew-resize transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#23E2B8]/40 hover:bg-[#23E2B8]/75'
+                                    : 'bg-white/0 group-hover:bg-white/15 hover:bg-[#23E2B8]/65'
+                                } disabled:cursor-not-allowed`}
+                              >
+                                <span className="w-[2px] h-2.5 rounded-full bg-[#EEF2F7]/90 pointer-events-none" />
+                              </button>
+                            </div>
+
+                            {/* Keyframe Diamonds Along Bottom of Track */}
+                            {(Object.keys(layer.keyframes) as LayerAnimatableProperty[]).map((prop) =>
+                              (layer.keyframes[prop] ?? []).map((kf) => {
+                                const isActiveKf =
+                                  selectedKeyframe?.target === 'layer' &&
+                                  selectedKeyframe.layerId === layer.id &&
+                                  selectedKeyframe.keyframeId === kf.id;
+                                return (
+                                  <button
+                                    key={kf.id}
+                                    type="button"
+                                    aria-label={`${layer.name} ${prop} keyframe at ${kf.time.toFixed(1)}s`}
+                                    title={`${layer.name} · ${prop}: ${kf.value} @ ${kf.time.toFixed(2)}s (${kf.easing})`}
+                                    style={{ left: `${kf.time * pxPerSec}px` }}
+                                    onPointerDown={(e) =>
+                                      handleKfPointerDown(
+                                        e,
+                                        {
+                                          target: 'layer',
+                                          layerId: layer.id,
+                                          property: prop,
+                                          keyframeId: kf.id,
+                                        },
+                                        kf.time,
+                                      )
+                                    }
+                                    className={`absolute bottom-[2px] -translate-x-1/2 w-2.5 h-2.5 rotate-45 rounded-[1.5px] border touch-none select-none [-webkit-touch-callout:none] after:content-[''] after:absolute after:-inset-2.5 transition-transform hover:scale-125 ${
+                                      isActiveKf
+                                        ? 'bg-[#FFFFFF] border-[#F59E22] scale-125 z-20'
+                                        : 'bg-[#F59E22] border-[#090D16] z-10'
+                                    }`}
+                                  />
+                                );
+                              }),
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -1960,27 +2436,12 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
           />
         )}
 
-        {/* Floating Reorder Drag Ghost */}
-        {reorderDrag && (
-          <div
-            data-testid="layer-reorder-ghost"
-            style={{
-              left: '16px',
-              top: `${Math.max(12, reorderDrag.pointerY - 18)}px`,
-            }}
-            className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-lg bg-[#090D16]/95 border border-[#23E2B8] shadow-xl text-[11px] font-medium text-[#EEF2F7] inline-flex items-center gap-1.5"
-          >
-            <GripVertical className="w-3 h-3 text-[#23E2B8]" />
-            <span>Move: {reorderDrag.layerName}</span>
-          </div>
-        )}
-
         {/* Live Floating Duration Tooltip While Dragging Clip Handles */}
         {dragTooltip && (
           <div
             data-testid="clip-drag-tooltip"
             style={{
-              left: `${Math.min(Math.max(12, dragTooltip.screenX - 72), typeof window !== 'undefined' ? window.innerWidth - 200 : dragTooltip.screenX)}px`,
+              left: `${Math.min(Math.max(12, dragTooltip.screenX - 72), typeof window !== 'undefined' ? window.innerWidth - 280 : dragTooltip.screenX)}px`,
               top: `${Math.max(12, dragTooltip.screenY - 54)}px`,
             }}
             className="fixed z-50 pointer-events-none px-2.5 py-1.5 rounded-lg bg-[#090D16]/95 border border-[#23E2B8]/70 shadow-2xl text-[11px] font-mono tabular-nums text-[#EEF2F7] whitespace-nowrap flex flex-col gap-0.5"

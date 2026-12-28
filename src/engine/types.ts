@@ -486,6 +486,91 @@ export interface ProjectAudioSettings {
   voiceFadeDuration?: number;
 }
 
+export type AudioTrackRole = 'voice' | 'music' | 'sfx';
+
+export interface LayerDepth25DConfig {
+  enabled: boolean;
+  mode: 'plane' | 'depthMap';
+  depthIntensity: number; // -200..200 (%)
+  nearPlane: number; // -12..12 world units
+  farPlane: number; // -12..12 world units
+  displacementBias: number; // -1..1
+  depthMapSrc?: string; // optional user depth map or generated luminance map
+}
+
+export interface LayerMaterialConfig {
+  lightingResponse: number; // 0..200 (%)
+  roughness: number; // 0..100 (%)
+  specular: number; // 0..100 (%)
+  shadowCast: boolean;
+  shadowReceive: boolean;
+}
+
+export type PreviewQuality = 'draft' | 'balanced' | 'high' | 'ultra';
+
+export interface TimelineTrack {
+  id: string;
+  name: string;
+  kind: 'object' | 'voice' | 'music' | 'sfx';
+  locked: boolean;
+  visible: boolean;
+  muted: boolean;
+  solo: boolean;
+  order: number;
+}
+
+export interface DirectorScene {
+  id: string;
+  name: string;
+  startTime: number;
+  duration: number;
+  notes?: string;
+  color?: string;
+  backgroundOverride?: ProjectBackground;
+}
+
+export interface DirectorShot {
+  id: string;
+  sceneId: string;
+  name: string;
+  startTime: number;
+  duration: number;
+  cameraMoveId?: CameraMoveId;
+  cameraOverride?: Partial<CameraState>;
+  backgroundOverride?: ProjectBackground;
+  scriptText?: string;
+  notes?: string;
+  transitionType?: LayerTransitionType;
+  thumbnail?: string;
+}
+
+export interface ScriptEntry {
+  id: string;
+  sceneId?: string;
+  shotId?: string;
+  speaker: string;
+  text: string;
+  startTime: number;
+  endTime: number;
+  audioLayerId?: string;
+  role: AudioTrackRole;
+}
+
+export interface WorldSettings {
+  depthNear: number; // world Z near clip/fade plane
+  depthFar: number; // world Z far depth plane
+  parallaxStrength: number; // 0..200 (%)
+  depthFog: number; // 0..100 (%)
+  depthFogColor: string;
+}
+
+export interface DirectorModeConfig {
+  enabled: boolean;
+  workflowLevel: 'basic' | 'pro';
+  activeSceneId?: string | null;
+  activeShotId?: string | null;
+}
+
 export interface BaseLayer {
   id: string;
   name: string;
@@ -501,7 +586,16 @@ export interface BaseLayer {
   motionPath?: LayerMotionPath;
   transition?: LayerTransitionConfig;
   mask?: LayerMaskConfig;
-  // Forward-compatible extension hooks for future stages
+  // 2.5D Rotation, Depth Map & Material
+  rotationX?: number; // degrees (-75..75)
+  rotationY?: number; // degrees (-75..75)
+  depth25D?: LayerDepth25DConfig;
+  material?: LayerMaterialConfig;
+  // Track & Audio Classification
+  trackId?: string;
+  audioRole?: AudioTrackRole;
+  sceneId?: string;
+  // Parent, Group & Blending
   parentId?: string | null;
   groupId?: string | null;
   blendMode?: 'normal' | 'screen' | 'multiply' | 'additive';
@@ -709,12 +803,20 @@ export interface Project {
   assets: ProjectAsset[];
   captions?: ProjectCaptions;
   audioSettings?: ProjectAudioSettings;
+  tracks?: TimelineTrack[];
+  scenes?: DirectorScene[];
+  shots?: DirectorShot[];
+  scriptLines?: ScriptEntry[];
+  world?: WorldSettings;
+  directorMode?: DirectorModeConfig;
   // Forward-compatible fields for future Director/Pro/Audio stages
   metadata?: Record<string, unknown>;
 }
 
 export interface EvaluatedLayerState {
   transform: LayerTransform;
+  rotationX: number;
+  rotationY: number;
   visibleAtTime: boolean;
 }
 

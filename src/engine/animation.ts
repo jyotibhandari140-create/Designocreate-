@@ -17,6 +17,7 @@ import {
   type LightingAnimatableProperty,
   type LightingConfig,
   type Project,
+  type ProjectBackground,
   type StageDimensions,
 } from './types';
 
@@ -519,6 +520,27 @@ export function computeShadowOffset(
   };
 }
 
+export const DEFAULT_WORLD_SETTINGS = {
+  depthNear: -12,
+  depthFar: 12,
+  parallaxStrength: 100,
+  depthFog: 0,
+  depthFogColor: '#090D16',
+} as const;
+
+export function fovToFocalLengthMm(fovDeg: number): number {
+  const safeFov = clamp(fovDeg, 10, 120);
+  const rad = (safeFov * Math.PI) / 180;
+  // Standard 35mm full-frame vertical sensor height = 24mm (half = 12mm)
+  return roundTo(12 / Math.max(0.05, Math.tan(rad / 2)), 1);
+}
+
+export function focalLengthMmToFov(focalLengthMm: number): number {
+  const safeMm = clamp(focalLengthMm, 12, 200);
+  const rad = 2 * Math.atan(12 / safeMm);
+  return roundTo(clamp((rad * 180) / Math.PI, 15, 105), 1);
+}
+
 export function evaluateLayer(layer: Layer, time: number): EvaluatedLayerState {
   const base = layer.transform;
   const kf = layer.keyframes;
@@ -560,7 +582,56 @@ export function evaluateLayer(layer: Layer, time: number): EvaluatedLayerState {
   const visibleAtTime =
     layer.visible && time >= layer.inPoint - 1e-4 && time <= layer.outPoint + 1e-4;
 
-  return { transform, visibleAtTime };
+  return {
+    transform,
+    rotationX: clamp(layer.rotationX ?? 0, -75, 75),
+    rotationY: clamp(layer.rotationY ?? 0, -75, 75),
+    visibleAtTime,
+  };
+}
+
+export function evaluateLayerHierarchy(
+  layer: Layer,
+  allLayers: readonly Layer[],
+  time: number,
+  visited: Set<string> = new Set(),
+): EvaluatedLayerState {
+  const local = evaluateLayer(layer, time);
+  if (!layer.parentId || layer.parentId === layer.id || visited.has(layer.id)) {
+    return local;
+  }
+  const parent = allLayers.find((l) => l.id === layer.parentId);
+  if (!parent) return local;
+
+  const nextVisited = new Set(visited);
+  nextVisited.add(layer.id);
+  const pState = evaluateLayerHierarchy(parent, allLayers, time, nextVisited);
+
+  const pScale = pState.transform.scale / 100;
+  const pRad = (pState.transform.rotation * Math.PI) / 180;
+  const cos = Math.cos(pRad);
+  const sin = Math.sin(pRad);
+
+  const scaledX = local.transform.x * pScale;
+  const scaledY = local.transform.y * pScale;
+
+  const worldX = pState.transform.x + scaledX * cos - scaledY * sin;
+  const worldY = pState.transform.y + scaledX * sin + scaledY * cos;
+  const worldZ = pState.transform.z + local.transform.z;
+
+  return {
+    transform: {
+      x: roundTo(worldX, 4),
+      y: roundTo(worldY, 4),
+      z: roundTo(worldZ, 4),
+      scale: clamp(local.transform.scale * pScale, 1, 600),
+      rotation: roundTo(local.transform.rotation + pState.transform.rotation, 3),
+      opacity: clamp((local.transform.opacity * pState.transform.opacity) / 100, 0, 100),
+    },
+    rotationX: clamp(local.rotationX + pState.rotationX, -75, 75),
+    rotationY: clamp(local.rotationY + pState.rotationY, -75, 75),
+    visibleAtTime: local.visibleAtTime && pState.visibleAtTime,
+  };
 }
 
 export function evaluateCamera(
@@ -596,6 +667,93 @@ export function evaluateCamera(
     roll: clamp(evaluateTrack(kf.roll, time, camera.roll ?? 0), -180, 180) + shakeRoll,
     shake: shakeAmount,
   };
+}
+
+export function findShotAtTime<T extends { startTime: number; duration: number }>(
+  shots: readonly T[] | undefined,
+  time: number,
+): T | undefined {
+  if (!shots || shots.length === 0) return undefined;
+  const eps = 1e-4;
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    const start = s.startTime;
+    const end = s.startTime + s.duration;
+    const isLast = i === shots.length - 1;
+    if (isLast) {
+      if (time >= start - eps && time <= end + eps) return s;
+    } else if (time >= start - eps && time < end - eps) {
+      return s;
+    }
+  }
+  if (time < shots[0].startTime) return shots[0];
+  return shots[shots.length - 1];
+}
+
+export function findSceneAtTime<T extends { startTime: number; duration: number }>(
+  scenes: readonly T[] | undefined,
+  time: number,
+): T | undefined {
+  if (!scenes || scenes.length === 0) return undefined;
+  const eps = 1e-4;
+  for (let i = 0; i < scenes.length; i++) {
+    const s = scenes[i];
+    const start = s.startTime;
+    const end = s.startTime + s.duration;
+    const isLast = i === scenes.length - 1;
+    if (isLast) {
+      if (time >= start - eps && time <= end + eps) return s;
+    } else if (time >= start - eps && time < end - eps) {
+      return s;
+    }
+  }
+  if (time < scenes[0].startTime) return scenes[0];
+  return scenes[scenes.length - 1];
+}
+
+export function evaluateEffectiveCamera(
+  project: Pick<Project, 'camera' | 'shots'>,
+  time: number,
+): Required<CameraState> {
+  const base = evaluateCamera(project.camera, time);
+  const activeShot = findShotAtTime(project.shots, time);
+  if (!activeShot?.cameraOverride) return base;
+  const ov = activeShot.cameraOverride;
+  return {
+    x: typeof ov.x === 'number' ? ov.x : base.x,
+    y: typeof ov.y === 'number' ? ov.y : base.y,
+    z: typeof ov.z === 'number' ? clamp(ov.z, 2.5, 40) : base.z,
+    rotX: typeof ov.rotX === 'number' ? clamp(ov.rotX, -65, 65) : base.rotX,
+    rotY: typeof ov.rotY === 'number' ? clamp(ov.rotY, -65, 65) : base.rotY,
+    targetX: typeof ov.targetX === 'number' ? ov.targetX : base.targetX,
+    targetY: typeof ov.targetY === 'number' ? ov.targetY : base.targetY,
+    targetZ: typeof ov.targetZ === 'number' ? clamp(ov.targetZ, -8, 8) : base.targetZ,
+    fov: typeof ov.fov === 'number' ? clamp(ov.fov, 15, 105) : base.fov,
+    zoom: typeof ov.zoom === 'number' ? clamp(ov.zoom, 25, 400) : base.zoom,
+    perspective: typeof ov.perspective === 'number' ? clamp(ov.perspective, 0, 200) : base.perspective,
+    focusDistance:
+      typeof ov.focusDistance === 'number' ? clamp(ov.focusDistance, 1, 35) : base.focusDistance,
+    focusBlur: typeof ov.focusBlur === 'number' ? clamp(ov.focusBlur, 0, 100) : base.focusBlur,
+    roll: typeof ov.roll === 'number' ? clamp(ov.roll, -180, 180) : base.roll,
+    shake: typeof ov.shake === 'number' ? clamp(ov.shake, 0, 100) : base.shake,
+  };
+}
+
+export function evaluateEffectiveBackground(
+  project: Pick<Project, 'background' | 'scenes' | 'shots'>,
+  time: number,
+): ProjectBackground {
+  const activeShot = findShotAtTime(project.shots, time);
+  if (activeShot?.backgroundOverride) {
+    return activeShot.backgroundOverride;
+  }
+  const activeScene = activeShot
+    ? project.scenes?.find((sc) => sc.id === activeShot.sceneId) ?? findSceneAtTime(project.scenes, time)
+    : findSceneAtTime(project.scenes, time);
+  if (activeScene?.backgroundOverride) {
+    return activeScene.backgroundOverride;
+  }
+  return project.background;
 }
 
 export function getStageDimensions(aspectRatio: AspectRatio): StageDimensions {

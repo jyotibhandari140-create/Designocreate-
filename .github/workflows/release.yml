@@ -109,10 +109,20 @@ jobs:
         run: |
           if [ -z "${CSC_LINK//[[:space:]]/}" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            export MAC_IDENTITY_FLAG="-c.mac.identity=null"
+          else
+            export MAC_IDENTITY_FLAG=""
           fi
-          ${{ matrix.build_cmd }}
           
-          echo "=== Generated Build Artifacts ==="
+          if [ "${{ matrix.platform }}" == "macos" ]; then
+            node prepare-web.mjs
+            bun x electron-builder --mac dmg --arm64 --x64 --config electron-builder.yml --publish never $MAC_IDENTITY_FLAG
+          else
+            ${{ matrix.build_cmd }}
+          fi
+          
+          echo "=== Generated Build Artifacts in desktop/release ==="
           ls -lh release/
           
           if [ "${{ matrix.platform }}" == "macos" ]; then
@@ -121,7 +131,7 @@ jobs:
               echo "Error: macOS build finished but no .dmg files found in desktop/release!"
               exit 1
             fi
-            echo "Verified macOS DMG files:"
+            echo "Verified $DMG_COUNT macOS DMG files:"
             ls -lh release/*.dmg
           fi
         env:
@@ -133,11 +143,21 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
+      - name: Stage Desktop Installer Artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-artifact
+          cp desktop/release/*.exe dist-artifact/ 2>/dev/null || true
+          cp desktop/release/*.dmg dist-artifact/ 2>/dev/null || true
+          cp desktop/release/*.AppImage dist-artifact/ 2>/dev/null || true
+          echo "Staged installer artifacts for ${{ matrix.platform }}:"
+          ls -lh dist-artifact/
+
       - name: Upload Desktop Installer Artifact
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
-          path: ${{ matrix.artifact_glob }}
+          path: dist-artifact/*
           if-no-files-found: error
           retention-days: 7
 
@@ -264,7 +284,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [verify, build-desktop, build-android]
-    if: always() && needs.verify.result == 'success' && startsWith(github.ref, 'refs/tags/v')
+    if: always() && needs.verify.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -287,12 +307,28 @@ jobs:
           name: android-apk
           path: dist-release
 
+      - name: Flatten Downloaded Artifacts & Verify DMGs
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          find dist-release -mindepth 2 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.apk" \) -exec mv {} dist-release/ \; 2>/dev/null || true
+          echo "=== Collected Release Binaries in dist-release ==="
+          ls -lh dist-release/
+          DMG_COUNT=$(ls -1 dist-release/*.dmg 2>/dev/null | wc -l)
+          echo "Found $DMG_COUNT DMG installer(s) ready for GitHub Release upload."
+
       - name: Generate Checksums & Update Metadata
         shell: bash
         run: |
           mkdir -p dist-release
           cd dist-release
-          VERSION="${GITHUB_REF#refs/tags/v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION=$(node -p "require('../package.json').version")
+            TAG="v${VERSION}"
+          fi
           shopt -s nullglob
           BINARIES=(*.exe *.dmg *.AppImage *.apk)
           if [ ${#BINARIES[@]} -gt 0 ]; then
@@ -313,7 +349,7 @@ jobs:
               }))
             };
             fs.writeFileSync('update.json', JSON.stringify(meta, null, 2) + '\n');
-          " "$VERSION" "${{ github.ref_name }}" "${{ github.repository }}"
+          " "$VERSION" "$TAG" "${{ github.repository }}"
           ls -lh
 
       - name: Create GitHub Release and Upload Genuine Artifacts

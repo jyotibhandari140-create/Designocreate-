@@ -54,18 +54,10 @@ const PLATFORM_CARDS: PlatformCardMeta[] = [
     icon: Laptop,
   },
   {
-    id: 'android',
-    name: 'Android',
-    extension: '.apk',
-    architecture: 'Installable APK',
-    requirement: 'Android 8.0+ (WebGL 2)',
-    icon: Smartphone,
-  },
-  {
     id: 'macos',
     name: 'macOS',
     extension: '.dmg',
-    architecture: 'x64 & Apple Silicon',
+    architecture: 'Apple Silicon & Intel',
     requirement: 'macOS 12 Monterey or newer',
     icon: Laptop,
   },
@@ -317,7 +309,7 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
                 className="group h-11 px-5 rounded-xl bg-[#121A2B]/90 hover:bg-[#182338] border border-[#23314C] hover:border-[#23E2B8]/60 text-sm font-medium text-[#EEF2F7] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-all duration-200 hover:-translate-y-0.5"
               >
                 <Download className="w-4 h-4 text-[#23E2B8] transition-transform duration-200 group-hover:translate-y-0.5" />
-                <span>Desktop &amp; Mobile Builds</span>
+                <span>Desktop Installers &amp; Releases</span>
               </a>
             )}
 
@@ -448,12 +440,18 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
             )}
           </div>
 
-          {/* Platform Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Platform Cards (Desktop only: Windows, macOS, Linux) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {PLATFORM_CARDS.map((card, index) => {
               const Icon = card.icon;
               const asset = release?.assets[card.id];
-              const isAvailable = Boolean(asset?.available && asset.downloadUrl);
+              const arm64Asset = card.id === 'macos' ? release?.assets.macosArm64 : undefined;
+              const x64Asset = card.id === 'macos' ? release?.assets.macosX64 : undefined;
+              const hasBothMacArchs = Boolean(
+                arm64Asset?.available && arm64Asset.downloadUrl &&
+                x64Asset?.available && x64Asset.downloadUrl
+              );
+              const isAvailable = Boolean(asset?.available && asset.downloadUrl) || hasBothMacArchs;
               const isCurrentDevice = detectedPlatform === card.id;
 
               return (
@@ -494,6 +492,28 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
                     {loading ? (
                       <div className="h-9 rounded-lg bg-[#0E1422] border border-[#23314C] flex items-center justify-center text-xs text-[#93A3BD]">
                         Checking...
+                      </div>
+                    ) : hasBothMacArchs && arm64Asset?.downloadUrl && x64Asset?.downloadUrl ? (
+                      <div className="space-y-2">
+                        <a
+                          href={arm64Asset.downloadUrl}
+                          download
+                          className="dc-cta-primary group w-full h-8 px-3 rounded-lg bg-[#23E2B8] hover:bg-[#3CEBC4] text-[#090D16] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shadow-[0_4px_12px_-4px_rgba(35,226,184,0.45)]"
+                        >
+                          <Download className="w-3 h-3 transition-transform duration-200 group-hover:translate-y-0.5" />
+                          <span>Apple Silicon (ARM64)</span>
+                        </a>
+                        <a
+                          href={x64Asset.downloadUrl}
+                          download
+                          className="group w-full h-8 px-3 rounded-lg bg-[#182338] hover:bg-[#202E48] border border-[#23314C] text-[#EEF2F7] text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                        >
+                          <Download className="w-3 h-3 text-[#23E2B8] transition-transform duration-200 group-hover:translate-y-0.5" />
+                          <span>Intel (x64)</span>
+                        </a>
+                        <div className="text-[10px] font-mono tabular-nums text-[#93A3BD] text-center truncate">
+                          {arm64Asset.fileName} · {formatBytes(arm64Asset.sizeBytes)}
+                        </div>
                       </div>
                     ) : isAvailable && asset?.downloadUrl ? (
                       <>

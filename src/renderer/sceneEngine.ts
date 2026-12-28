@@ -2,10 +2,13 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   DEFAULT_LAYER_EFFECTS,
+  DEFAULT_WORLD_SETTINGS,
   computeShadowOffset,
-  evaluateCamera,
+  evaluateEffectiveBackground,
+  evaluateEffectiveCamera,
   evaluateLayer,
   evaluateLayerEffects,
+  evaluateLayerHierarchy,
   evaluateLighting,
   getStageDimensions,
 } from '../engine/animation';
@@ -18,6 +21,7 @@ import {
   type LayerHitCandidate,
 } from '../engine/hitTest';
 import { wheelToRgbOffset } from '../engine/colorGrading';
+import { isLayerEffectiveVisible } from '../engine/tracks';
 import { evaluateLayerTransition } from '../engine/transitions';
 import { resolveVideoSampleTime } from '../engine/timelineMath';
 import type {
@@ -26,6 +30,7 @@ import type {
   ImageLayer,
   Layer,
   LightingConfig,
+  PreviewQuality,
   Project,
   ShapeLayer,
   StickmanLayer,
@@ -118,6 +123,16 @@ interface LayerShaderUniforms {
   uMaskExpansion: THREE.IUniform<number>;
   uMaskInvert: THREE.IUniform<number>;
   uMaskOpacity: THREE.IUniform<number>;
+  uDepthEnabled: THREE.IUniform<number>;
+  uDepthIntensity: THREE.IUniform<number>;
+  uDepthBias: THREE.IUniform<number>;
+  uMatLightingResponse: THREE.IUniform<number>;
+  uMatRoughness: THREE.IUniform<number>;
+  uMatSpecular: THREE.IUniform<number>;
+  uWorldFog: THREE.IUniform<number>;
+  uWorldFogColor: THREE.IUniform<THREE.Color>;
+  uWorldDepthNear: THREE.IUniform<number>;
+  uWorldDepthFar: THREE.IUniform<number>;
 }
 
 interface ShadowShaderUniforms {
@@ -144,12 +159,35 @@ interface ShadowShaderUniforms {
 }
 
 const LAYER_VERTEX_SHADER = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform float uDepthEnabled;
+  uniform float uDepthIntensity;
+  uniform float uDepthBias;
+
   varying vec2 vUv;
   varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+
   void main() {
     vUv = uv;
-    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vec3 localPos = position;
+    vec3 localNormal = vec3(0.0, 0.0, 1.0);
+
+    if (uDepthEnabled > 0.5) {
+      vec4 c = texture2D(uMap, uv);
+      float luma = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+      float h = clamp((luma - 0.45 + uDepthBias) * c.a, -1.0, 1.0);
+      localPos.z += h * uDepthIntensity * 0.65;
+
+      vec2 st = vec2(0.012);
+      float hx = dot(texture2D(uMap, clamp(uv + vec2(st.x, 0.0), 0.001, 0.999)).rgb, vec3(0.299, 0.587, 0.114));
+      float hy = dot(texture2D(uMap, clamp(uv + vec2(0.0, st.y), 0.001, 0.999)).rgb, vec3(0.299, 0.587, 0.114));
+      localNormal = normalize(vec3((luma - hx) * uDepthIntensity * 3.5, (luma - hy) * uDepthIntensity * 3.5, 1.0));
+    }
+
+    vec4 worldPosition = modelMatrix * vec4(localPos, 1.0);
     vWorldPos = worldPosition.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * localNormal);
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
   }
 `;
@@ -223,9 +261,20 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uMaskExpansion;
   uniform float uMaskInvert;
   uniform float uMaskOpacity;
+  uniform float uDepthEnabled;
+  uniform float uDepthIntensity;
+  uniform float uDepthBias;
+  uniform float uMatLightingResponse;
+  uniform float uMatRoughness;
+  uniform float uMatSpecular;
+  uniform float uWorldFog;
+  uniform vec3 uWorldFogColor;
+  uniform float uWorldDepthNear;
+  uniform float uWorldDepthFar;
 
   varying vec2 vUv;
   varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   vec3 linearToSrgbApprox(vec3 c) {
     return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
@@ -516,15 +565,25 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
       lin = mix(glowLin * uGlow * 1.1, lin + glowAccum * 0.45, clamp(alpha / max(outAlpha, 0.001), 0.0, 1.0));
     }
 
-    // 2.5D Studio Lighting Rig (ambient + directional key + rim edge + spotlight)
-    if (uLightActive > 0.5) {
-      vec3 normal = normalize(vec3(0.0, 0.0, 1.0));
+    // 2.5D Studio Lighting Rig & Surface Materials (ambient + directional key + specular + rim + spotlight)
+    if (uLightActive > 0.5 || uMatLightingResponse > 1.02 || uMatSpecular > 0.05) {
+      vec3 normal = normalize(length(vWorldNormal) > 0.01 ? vWorldNormal : vec3(0.0, 0.0, 1.0));
+      vec3 keyDir = normalize(uKeyDir);
       vec3 lightSum = uAmbientColor * uAmbientIntensity;
 
-      // Key light with soft directional gradient across layer plane
-      float keyNdotL = max(0.25, dot(normal, normalize(uKeyDir)));
-      float planeShade = clamp(0.85 + (vUv.x - 0.5) * uKeyDir.x * 0.32 + (vUv.y - 0.5) * uKeyDir.y * 0.32, 0.45, 1.25);
-      lightSum += uKeyColor * uKeyIntensity * keyNdotL * planeShade;
+      // Key light with 2.5D plane tilt & depth-map normal shading
+      float keyNdotL = max(0.22, dot(normal, keyDir));
+      float planeShade = clamp(0.85 + (vUv.x - 0.5) * keyDir.x * 0.32 + (vUv.y - 0.5) * keyDir.y * 0.32, 0.45, 1.25);
+      lightSum += uKeyColor * max(uKeyIntensity, uMatLightingResponse * 0.25) * keyNdotL * planeShade;
+
+      // Specular reflection highlight modulated by material Specular & Roughness
+      if (uMatSpecular > 0.02) {
+        vec3 viewDir = normalize(vec3(0.0, 0.0, 1.0));
+        vec3 halfDir = normalize(keyDir + viewDir);
+        float shininess = mix(48.0, 6.0, clamp(uMatRoughness, 0.0, 1.0));
+        float spec = pow(max(0.0, dot(normal, halfDir)), shininess) * uMatSpecular;
+        lin += uKeyColor * spec * max(0.35, uKeyIntensity) * 0.48;
+      }
 
       // Rim edge highlight strongest toward light-facing layer rim
       float rimEdge = smoothstep(0.2, 0.96, length((vUv - 0.5) * 2.0));
@@ -540,7 +599,14 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
         lightSum += uSpotColor * uSpotIntensity * spotFalloff * spotFalloff;
       }
 
-      lin *= max(vec3(0.04), lightSum);
+      vec3 litLin = lin * max(vec3(0.04), lightSum);
+      lin = mix(lin, litLin, clamp(uMatLightingResponse, 0.0, 1.6));
+    }
+
+    // World Depth Fog & Near/Far soft depth blending
+    if (uWorldFog > 0.005) {
+      float depthNorm = clamp((0.5 - vWorldPos.z) / max(2.0, abs(uWorldDepthFar - uWorldDepthNear) * 0.65), 0.0, 1.0);
+      lin = mix(lin, srgbToLinearApprox(uWorldFogColor), depthNorm * uWorldFog * 0.85);
     }
 
     // 2.6 Transition Flash & Cinematic Light Leak Overlay
@@ -749,6 +815,16 @@ function buildLayerShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMat
     uMaskExpansion: { value: 0 },
     uMaskInvert: { value: 0 },
     uMaskOpacity: { value: 100 },
+    uDepthEnabled: { value: 0 },
+    uDepthIntensity: { value: 0.45 },
+    uDepthBias: { value: 0 },
+    uMatLightingResponse: { value: 1 },
+    uMatRoughness: { value: 0.55 },
+    uMatSpecular: { value: 0.18 },
+    uWorldFog: { value: 0 },
+    uWorldFogColor: { value: new THREE.Color('#090D16') },
+    uWorldDepthNear: { value: -12 },
+    uWorldDepthFar: { value: 12 },
   };
   return new THREE.ShaderMaterial({
     uniforms,
@@ -911,6 +987,9 @@ export class DesignocreateRenderer {
 
   private latestProject: Project | null = null;
   private latestTime = 0;
+  private previewQuality: PreviewQuality = 'high';
+  private stageCssWidth = 0;
+  private stageCssHeight = 0;
 
   constructor(options: RendererOptions = {}) {
     this.exportMode = Boolean(options.exportMode);
@@ -1033,9 +1112,30 @@ export class DesignocreateRenderer {
     }
   }
 
+  public setPreviewQuality(quality: PreviewQuality): void {
+    if (this.exportMode || this.previewQuality === quality) return;
+    this.previewQuality = quality;
+    const baseDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const nextDpr =
+      quality === 'draft'
+        ? 0.55
+        : quality === 'balanced'
+          ? 0.8
+          : quality === 'high'
+            ? 1.0
+            : Math.max(1.25, baseDpr);
+    this.renderer.setPixelRatio(nextDpr);
+    if (this.stageCssWidth > 0 && this.stageCssHeight > 0) {
+      this.renderer.setSize(this.stageCssWidth, this.stageCssHeight, false);
+    }
+    this.requestRender();
+  }
+
   public setSize(width: number, height: number): void {
     const safeW = Math.max(2, Math.round(width));
     const safeH = Math.max(2, Math.round(height));
+    this.stageCssWidth = safeW;
+    this.stageCssHeight = safeH;
     const pixelRatio = this.renderer.getPixelRatio();
     const targetW = Math.round(safeW * pixelRatio);
     const targetH = Math.round(safeH * pixelRatio);
@@ -1120,7 +1220,7 @@ export class DesignocreateRenderer {
     const maxTex = this.getMaxRenderSize();
     const bgW = override ? Math.min(maxTex, Math.max(2, Math.round(override.width))) : baseDims.width;
     const bgH = override ? Math.min(maxTex, Math.max(2, Math.round(override.height))) : baseDims.height;
-    const bg = project.background;
+    const bg = evaluateEffectiveBackground(project, time);
     const bgImgEl =
       bg.type === 'image' && bg.imageSrc ? this.bgImageCache.get(bg.imageSrc) ?? null : null;
     const bgSig = [
@@ -1198,8 +1298,10 @@ export class DesignocreateRenderer {
     const rimRad = THREE.MathUtils.degToRad(lighting.rimAngle ?? -135);
     const rimDirVec = new THREE.Vector3(Math.cos(rimRad), Math.sin(rimRad), 0.25).normalize();
 
-    // Evaluate camera state at current time: supports Position, Rotation X/Y/Roll, Zoom, FOV, Perspective & LookAt
-    const cam = evaluateCamera(project.camera, time);
+    // Evaluate effective camera (base camera/keyframes + active Director Shot camera override)
+    const cam = evaluateEffectiveCamera(project, time);
+    const world = project.world ?? DEFAULT_WORLD_SETTINGS;
+    const parallaxMul = Math.max(0, Math.min(2.0, (world.parallaxStrength ?? 100) / 100));
     const aspect = this.camera.aspect || 16 / 9;
     const perspRatio = Math.max(0.05, Math.min(2.0, (cam.perspective ?? 100) / 100));
     const fovMul = 0.25 + 0.75 * perspRatio;
@@ -1213,8 +1315,8 @@ export class DesignocreateRenderer {
 
     const targetZ = cam.targetZ ?? 0;
     const effCamPos = new THREE.Vector3(
-      cam.targetX + (cam.x - cam.targetX) * dollyMul,
-      cam.targetY + (cam.y - cam.targetY) * dollyMul,
+      cam.targetX + (cam.x - cam.targetX) * dollyMul * parallaxMul,
+      cam.targetY + (cam.y - cam.targetY) * dollyMul * parallaxMul,
       targetZ + (cam.z - targetZ) * dollyMul,
     );
 
@@ -1267,11 +1369,12 @@ export class DesignocreateRenderer {
     const focusBlurAmount = cam.focusBlur ?? 0;
     const focusTargetDist = cam.focusDistance ?? 10.6;
 
-    // Sync/update active visual layers
+    // Sync/update active visual layers with hierarchy + track visibility + 2.5D rotation/depth/materials
     project.layers.forEach((layer, index) => {
       if (layer.type === 'audio') return;
       const node = this.ensureNode(layer, time);
-      const evaluated = evaluateLayer(layer, time);
+      const evaluated = evaluateLayerHierarchy(layer, project.layers, time);
+      const trackVisible = isLayerEffectiveVisible(layer, project.tracks);
       const effects = evaluateLayerEffects(layer, time);
       const trans = evaluateLayerTransition(layer, time);
       const t = evaluated.transform;
@@ -1281,17 +1384,30 @@ export class DesignocreateRenderer {
         videoActive = this.syncVideoNode(node, layer, time);
       }
 
-      node.mesh.visible = evaluated.visibleAtTime && videoActive && t.opacity * trans.opacityMultiplier > 0.1;
-      const rad = THREE.MathUtils.degToRad(t.rotation + trans.rotationDeg);
+      const depthNear = world.depthNear ?? -12;
+      const depthFar = world.depthFar ?? 12;
+      const withinWorldRange = t.z >= Math.min(depthNear, depthFar) - 4 && t.z <= Math.max(depthNear, depthFar) + 4;
+
+      node.mesh.visible =
+        evaluated.visibleAtTime &&
+        trackVisible &&
+        withinWorldRange &&
+        videoActive &&
+        t.opacity * trans.opacityMultiplier > 0.1;
+
+      const radZ = THREE.MathUtils.degToRad(t.rotation + trans.rotationDeg);
+      const radX = THREE.MathUtils.degToRad(evaluated.rotationX);
+      const radY = THREE.MathUtils.degToRad(evaluated.rotationY);
       const s = (t.scale / 100) * trans.scaleMultiplier;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
+      const cos = Math.cos(radZ);
+      const sin = Math.sin(radZ);
       const ox = (node.offsetX + trans.offsetX) * s;
       const oy = (node.offsetY + trans.offsetY) * s;
       const worldX = t.x + ox * cos - oy * sin;
       const worldY = t.y + ox * sin + oy * cos;
       node.mesh.position.set(worldX, worldY, t.z);
-      node.mesh.rotation.z = rad;
+      node.mesh.rotation.order = 'YXZ';
+      node.mesh.rotation.set(radX, radY, radZ);
       node.mesh.scale.set(s, s, 1);
 
       // Compute depth-of-field blur relative to focusDistance
@@ -1391,11 +1507,25 @@ export class DesignocreateRenderer {
       u.uSpotRadius.value = lighting.spotlightRadius;
       u.uSpotSoftness.value = (lighting.spotlightSoftness ?? 65) / 100;
 
+      const depthCfg = layer.depth25D;
+      const matCfg = layer.material;
+      u.uDepthEnabled.value = depthCfg?.enabled && depthCfg.mode === 'depthMap' ? 1 : 0;
+      u.uDepthIntensity.value = (depthCfg?.depthIntensity ?? 45) / 100;
+      u.uDepthBias.value = depthCfg?.displacementBias ?? 0;
+      u.uMatLightingResponse.value = (matCfg?.lightingResponse ?? 100) / 100;
+      u.uMatRoughness.value = (matCfg?.roughness ?? 55) / 100;
+      u.uMatSpecular.value = (matCfg?.specular ?? 18) / 100;
+      u.uWorldFog.value = (world.depthFog ?? 0) / 100;
+      u.uWorldFogColor.value.set(world.depthFogColor || '#090D16');
+      u.uWorldDepthNear.value = depthNear;
+      u.uWorldDepthFar.value = depthFar;
+
       applyBlendMode(node.mesh.material, layer.blendMode);
 
       // Sync cast shadow plane behind layer driven by Shadow Angle/Distance/Size or Key Light direction
       const showShadow =
         node.mesh.visible &&
+        (matCfg?.shadowCast ?? true) &&
         lighting.shadowEnabled &&
         lighting.shadowIntensity > 0.5;
       node.shadowMesh.visible = showShadow;
@@ -1411,7 +1541,8 @@ export class DesignocreateRenderer {
           worldY + offsetY,
           t.z - 0.05,
         );
-        node.shadowMesh.rotation.z = rad;
+        node.shadowMesh.rotation.order = 'YXZ';
+        node.shadowMesh.rotation.set(radX, radY, radZ);
         node.shadowMesh.scale.set(s * scaleMul, s * scaleMul, 1);
 
         const su = node.shadowMesh.material.uniforms as ShadowShaderUniforms;
@@ -1447,8 +1578,21 @@ export class DesignocreateRenderer {
 
   public async preloadAssets(project: Project): Promise<void> {
     const loads: Promise<void>[] = [];
+    const bgSrcSet = new Set<string>();
     if (project.background.type === 'image' && project.background.imageSrc) {
-      const bgSrc = project.background.imageSrc;
+      bgSrcSet.add(project.background.imageSrc);
+    }
+    for (const sc of project.scenes ?? []) {
+      if (sc.backgroundOverride?.type === 'image' && sc.backgroundOverride.imageSrc) {
+        bgSrcSet.add(sc.backgroundOverride.imageSrc);
+      }
+    }
+    for (const sh of project.shots ?? []) {
+      if (sh.backgroundOverride?.type === 'image' && sh.backgroundOverride.imageSrc) {
+        bgSrcSet.add(sh.backgroundOverride.imageSrc);
+      }
+    }
+    for (const bgSrc of bgSrcSet) {
       loads.push(
         loadImageElement(bgSrc)
           .then((img) => {
@@ -1838,7 +1982,8 @@ export class DesignocreateRenderer {
     }
 
     const built = this.buildTextureForLayer(layer, time);
-    const geo = new THREE.PlaneGeometry(built.worldWidth, built.worldHeight);
+    const segs = layer.type === 'image' ? 28 : 8;
+    const geo = new THREE.PlaneGeometry(built.worldWidth, built.worldHeight, segs, segs);
     const mat = buildLayerShaderMaterial(built.texture);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.userData.layerId = layer.id;
@@ -2072,7 +2217,8 @@ export class DesignocreateRenderer {
     const prevGeo = node.mesh.geometry;
     const prevEdge = node.outline.geometry;
 
-    const newGeo = new THREE.PlaneGeometry(built.worldWidth, built.worldHeight);
+    const segs = built.worldWidth >= 1 ? 24 : 8;
+    const newGeo = new THREE.PlaneGeometry(built.worldWidth, built.worldHeight, segs, segs);
     const edgeSource = new THREE.PlaneGeometry(built.contentWidth, built.contentHeight);
     node.mesh.geometry = newGeo;
     node.shadowMesh.geometry = newGeo;

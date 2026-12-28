@@ -15,6 +15,7 @@ import {
   type ExportSettings,
 } from '../engine/exportConfig';
 import { getEffectiveTrimRange } from '../engine/timelineMath';
+import { getEffectiveLayerAudioGain } from '../engine/tracks';
 import type { AudioLayer, Project, VideoLayer } from '../engine/types';
 import { DesignocreateRenderer } from './sceneEngine';
 
@@ -317,10 +318,8 @@ async function mixProjectAudio(
     if (usableSrcLen <= 0.001) continue;
 
     const gainNode = offline.createGain();
-    const volume =
-      layer.type === 'audio'
-        ? Math.max(0, Math.min(1, layer.content.volume / 100))
-        : 1;
+    const volume = getEffectiveLayerAudioGain(layer, project.tracks, project.audioSettings);
+    if (volume <= 0.001) continue;
     gainNode.gain.value = volume;
     gainNode.connect(offline.destination);
 

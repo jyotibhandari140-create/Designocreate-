@@ -9,6 +9,8 @@ export interface ReleaseAsset {
 export interface PlatformAssets {
   windows?: ReleaseAsset;
   macos?: ReleaseAsset;
+  macosArm64?: ReleaseAsset;
+  macosX64?: ReleaseAsset;
   linux?: ReleaseAsset;
   android?: ReleaseAsset;
 }
@@ -34,7 +36,7 @@ export const GITHUB_REPO = 'jyotibhandari140-create/Designocreate-';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;
 export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 
-export type InstallerPlatform = 'windows' | 'macos' | 'linux' | 'android';
+export type InstallerPlatform = 'windows' | 'macos' | 'macosArm64' | 'macosX64' | 'linux' | 'android';
 
 export interface ReleaseAssetCheckEntry {
   available: boolean;
@@ -128,7 +130,12 @@ export function classifyReleaseAssets(rawAssets: unknown): PlatformAssets {
         result.windows = asset;
       }
     } else if (lower.endsWith('.dmg')) {
-      if (!result.macos) {
+      if (lower.includes('arm64') || lower.includes('aarch64')) {
+        result.macosArm64 = asset;
+      } else if (lower.includes('x64') || lower.includes('intel') || lower.includes('x86_64')) {
+        result.macosX64 = asset;
+      }
+      if (!result.macos || lower.includes('arm64')) {
         result.macos = asset;
       }
     } else if (lower.endsWith('.appimage') || lower.endsWith('.deb')) {
@@ -263,10 +270,9 @@ export function setLastUpdateCheckTime(timestamp: number): void {
 export function detectClientPlatform(): InstallerPlatform | 'web' {
   if (typeof navigator === 'undefined') return 'web';
   const ua = navigator.userAgent.toLowerCase();
-  if (ua.includes('android')) return 'android';
   if (ua.includes('win')) return 'windows';
   if (ua.includes('mac') && !ua.includes('iphone') && !ua.includes('ipad')) return 'macos';
-  if (ua.includes('linux')) return 'linux';
+  if (ua.includes('linux') && !ua.includes('android')) return 'linux';
   return 'web';
 }
 
@@ -336,6 +342,8 @@ export async function checkLatestGitHubRelease(
       assets: {
         windows: toCheckEntry(info.assets.windows),
         macos: toCheckEntry(info.assets.macos),
+        macosArm64: toCheckEntry(info.assets.macosArm64),
+        macosX64: toCheckEntry(info.assets.macosX64),
         linux: toCheckEntry(info.assets.linux),
         android: toCheckEntry(info.assets.android),
       },

@@ -71,6 +71,7 @@ test('classifyReleaseAssets detects only genuine binary installer extensions and
 
   assert.equal(assets.windows?.name, 'Designocreate-Setup-1.0.0.exe');
   assert.equal(assets.macos?.name, 'Designocreate-1.0.0-arm64.dmg');
+  assert.equal(assets.macosArm64?.name, 'Designocreate-1.0.0-arm64.dmg');
   assert.equal(assets.linux?.name, 'Designocreate-1.0.0.AppImage');
   assert.equal(assets.android?.name, 'Designocreate-1.0.0-release.apk');
 });

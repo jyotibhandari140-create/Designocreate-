@@ -27,7 +27,15 @@ import {
 import type { AlignAction } from '../engine/alignMath';
 import { BackgroundControls } from './BackgroundControls';
 import { CAMERA_MOTION_PRESETS } from '../engine/actions';
-import { evaluateCamera, evaluateLayer, findKeyframeAtTime } from '../engine/animation';
+import {
+  DEFAULT_WORLD_SETTINGS,
+  evaluateCamera,
+  evaluateLayer,
+  findKeyframeAtTime,
+  focalLengthMmToFov,
+  fovToFocalLengthMm,
+} from '../engine/animation';
+import { buildDepthMapDataUrl } from '../engine/depthMap';
 import { EASING_OPTIONS, type BezierTuple } from '../engine/easing';
 import {
   MAX_COMPOSITION_DURATION,
@@ -45,15 +53,19 @@ import {
   type AudioLayer,
   type CameraAnimatableProperty,
   type CameraRig,
+  type CameraState,
   type CompositionLayer,
+  type DirectorShot,
   type EasingType,
   type EffectAnimatableProperty,
   type ImageLayer,
   type Keyframe,
   type Layer,
   type LayerAnimatableProperty,
+  type LayerDepth25DConfig,
   type LayerEffects,
   type LayerMaskConfig,
+  type LayerMaterialConfig,
   type LayerMotionPath,
   type LayerTransitionConfig,
   type LayerTransitionType,
@@ -69,6 +81,7 @@ import {
   type TransitionDirection,
   type VideoEndBehavior,
   type VideoLayer,
+  type WorldSettings,
 } from '../engine/types';
 import { moduleRegistry } from '../modules/registry';
 import { ActionsSection } from './ActionsSection';
@@ -103,6 +116,7 @@ export type PropertiesTabId =
   | 'advanced'
   | 'camera'
   | 'place'
+  | 'world'
   | 'adjust'
   | 'items'
   | 'shadows'
@@ -213,6 +227,26 @@ interface PropertiesPanelProps {
   onToggleEditStickmanJoints?: () => void;
   onSeekTo?: (time: number) => void;
   onExpandTextEditor?: () => void;
+  requestedTab?: { tab: PropertiesTabId; nonce: number } | null;
+  world?: WorldSettings;
+  onUpdateWorld?: (patch: Partial<WorldSettings>, commit?: boolean) => void;
+  shots?: DirectorShot[];
+  activeShotId?: string | null;
+  activeSceneName?: string | null;
+  activeSelectionScope?: 'scene' | 'shot';
+  isMultiScene?: boolean;
+  isMultiShot?: boolean;
+  effectiveCamera?: Required<CameraState>;
+  onSelectShot?: (shotId: string) => void;
+  onUpdateShot?: (shotId: string, patch: Partial<DirectorShot>) => void;
+  onCaptureCameraToShot?: (shotId: string) => void;
+  onPreviewShot?: (shot: DirectorShot) => void;
+  onUpdateLayerExtra?: (
+    layerId: string,
+    patch: Partial<Pick<Layer, 'rotationX' | 'rotationY' | 'parentId' | 'depth25D' | 'material'>>,
+    commit?: boolean,
+  ) => void;
+  onNudgeCameraStep?: (patch: Partial<CameraState>) => void;
 }
 
 interface SliderRowProps {
@@ -425,15 +459,55 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onApplyCombinedBundle,
   onUpdateMask,
   onPreviewTransition,
+  requestedTab,
+  world,
+  onUpdateWorld,
+  shots = [],
+  activeShotId,
+  activeSceneName,
+  activeSelectionScope,
+  isMultiScene = false,
+  isMultiShot = false,
+  effectiveCamera,
+  onSelectShot,
+  onUpdateShot,
+  onCaptureCameraToShot,
+  onPreviewShot,
+  onUpdateLayerExtra,
+  onNudgeCameraStep,
 }) => {
   const [tab, setTab] = useState<PropertiesTabId>(() =>
     defaultTab === 'layer' ? 'transform' : defaultTab,
   );
   const [fxSubTab, setFxSubTab] = useState<'effects' | 'color'>('effects');
+  const [generatingDepth, setGeneratingDepth] = useState(false);
   const shapes = moduleRegistry.getByKind('shape');
 
+  React.useEffect(() => {
+    if (requestedTab) {
+      setTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
+
   const evaluatedLayer = layer ? evaluateLayer(layer, currentTime) : null;
-  const evaluatedCam = evaluateCamera(camera, currentTime);
+  const evaluatedCam = effectiveCamera ?? evaluateCamera(camera, currentTime);
+  const activeWorld: WorldSettings = { ...DEFAULT_WORLD_SETTINGS, ...(world ?? {}) };
+  const activeShot =
+    (activeShotId ? shots.find((sh) => sh.id === activeShotId) : undefined) ??
+    shots.find((sh, idx) => {
+      const start = sh.startTime;
+      const end = sh.startTime + sh.duration;
+      return idx === shots.length - 1
+        ? currentTime >= start - 1e-4 && currentTime <= end + 1e-4
+        : currentTime >= start - 1e-4 && currentTime < end - 1e-4;
+    }) ??
+    shots[0] ??
+    null;
+
+  const isSelectedGroup = tab === 'transform' || tab === 'mask' || tab === 'items';
+  const isAdjustmentsGroup =
+    tab === 'fx' || tab === 'animation' || tab === 'trans' || tab === 'blending' || tab === 'advanced';
+  const isWorldGroup = tab === 'world' || tab === 'light' || tab === 'shadows';
   const resolvedSelectedIds =
     selectedLayerIds && selectedLayerIds.length > 0
       ? selectedLayerIds
@@ -477,96 +551,130 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       className="h-full min-h-0 flex-1 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
     >
       <div className="px-2 pt-2 pb-1.5 border-b border-[#23314C] shrink-0 space-y-1">
-        {/* 7 Dedicated Clip Inspector Tabs + Scene Tools Row */}
+        {/* Primary 6-Group Professional Inspector Strip */}
         <div
           role="tablist"
           aria-label="Properties sections"
-          className="space-y-0.5 p-0.5 bg-[#090D16] rounded-lg border border-[#23314C]"
+          className="space-y-1 p-1 bg-[#090D16] rounded-lg border border-[#23314C]"
         >
-          <div className="grid grid-cols-4 gap-0.5">
+          <div className="grid grid-cols-3 gap-1">
             {(
               [
-                { id: 'transform', label: 'Transform', icon: Sliders },
-                { id: 'animation', label: 'Anim', icon: Activity },
-                { id: 'mask', label: 'Mask', icon: Scissors },
-                { id: 'fx', label: 'Effects', icon: Sparkles },
+                { id: 'transform', label: 'Selected Object', active: isSelectedGroup, testId: 'prop-tab-transform' },
+                { id: 'camera', label: 'Camera', active: tab === 'camera', testId: 'prop-tab-camera' },
+                { id: 'place', label: 'Background', active: tab === 'place', testId: 'prop-tab-place' },
+                { id: 'world', label: 'World', active: isWorldGroup, testId: 'prop-tab-world' },
+                { id: 'fx', label: 'Adjustments', active: isAdjustmentsGroup, testId: 'prop-tab-fx' },
+                { id: 'adjust', label: 'Shot', active: tab === 'adjust', testId: 'prop-tab-adjust' },
               ] as const
-            ).map(({ id, label, icon: Icon }) => (
+            ).map((grp) => (
               <button
-                key={id}
+                key={grp.id}
                 type="button"
                 role="tab"
-                data-testid={`prop-tab-${id}`}
-                onClick={() => setTab(id)}
-                aria-selected={tab === id}
-                title={id === 'animation' ? 'Animation' : label}
-                className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
-                  tab === id
-                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
+                data-testid={grp.testId}
+                onClick={() => setTab(grp.id)}
+                aria-selected={grp.active}
+                className={`h-7 px-1.5 rounded text-[10px] font-semibold truncate transition-colors ${
+                  grp.active
+                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/40'
                     : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#11192A]'
                 }`}
               >
-                <Icon className="w-3 h-3 shrink-0 hidden sm:inline" />
-                <span>{label}</span>
+                {grp.label}
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-3 gap-0.5">
-            {(
-              [
-                { id: 'trans', label: 'Transitions', icon: Shuffle },
-                { id: 'blending', label: 'Blending', icon: Blend },
-                { id: 'advanced', label: 'Advanced', icon: Settings2 },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                data-testid={`prop-tab-${id}`}
-                onClick={() => setTab(id)}
-                aria-selected={tab === id}
-                title={label}
-                className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
-                  tab === id
-                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
-                    : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#11192A]'
-                }`}
-              >
-                <Icon className="w-3 h-3 shrink-0" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-          <div className="grid grid-cols-6 gap-0.5 pt-0.5 border-t border-[#1C2740]">
-            {(
-              [
-                { id: 'camera', label: 'Cam', title: 'Camera', icon: Camera },
-                { id: 'place', label: 'Place', title: 'Place', icon: Compass },
-                { id: 'adjust', label: 'Shot', title: 'Adjust Shot', icon: Settings2 },
-                { id: 'items', label: 'Items', title: 'Shot Items', icon: Layers },
-                { id: 'shadows', label: 'Shad', title: 'Shadows', icon: Eclipse },
-                { id: 'light', label: 'Light', title: 'Lighting', icon: Sun },
-              ] as const
-            ).map(({ id, label, title }) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                data-testid={`prop-tab-${id}`}
-                onClick={() => setTab(id)}
-                aria-selected={tab === id}
-                title={title}
-                className={`h-6 px-0.5 rounded text-[9px] font-medium inline-flex items-center justify-center whitespace-nowrap transition-colors ${
-                  tab === id
-                    ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
-                    : 'text-[#8194B2] hover:text-[#EEF2F7] hover:bg-[#11192A]'
-                }`}
-              >
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
+
+          {/* Contextual Sub-Tabs */}
+          {isSelectedGroup && (
+            <div className="grid grid-cols-3 gap-0.5 pt-0.5 border-t border-[#1C2740]">
+              {(
+                [
+                  { id: 'transform', label: 'Transform', icon: Sliders },
+                  { id: 'mask', label: 'Mask', icon: Scissors },
+                  { id: 'items', label: 'Shot Items', icon: Layers },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  data-testid={id === 'transform' ? 'prop-tab-selected-sub' : `prop-tab-${id}`}
+                  onClick={() => setTab(id)}
+                  aria-selected={tab === id}
+                  className={`h-6 px-1 rounded text-[9.5px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                    tab === id
+                      ? 'bg-[#182338] text-[#23E2B8]'
+                      : 'text-[#8194B2] hover:text-[#EEF2F7] hover:bg-[#11192A]'
+                  }`}
+                >
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isWorldGroup && (
+            <div className="grid grid-cols-3 gap-0.5 pt-0.5 border-t border-[#1C2740]">
+              {(
+                [
+                  { id: 'world', label: 'World Depth', icon: Compass },
+                  { id: 'light', label: 'Lighting', icon: Sun },
+                  { id: 'shadows', label: 'Shadows', icon: Eclipse },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  data-testid={id === 'world' ? 'prop-tab-world-depth' : `prop-tab-${id}`}
+                  onClick={() => setTab(id)}
+                  aria-selected={tab === id}
+                  className={`h-6 px-1 rounded text-[9.5px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                    tab === id
+                      ? 'bg-[#182338] text-[#23E2B8]'
+                      : 'text-[#8194B2] hover:text-[#EEF2F7] hover:bg-[#11192A]'
+                  }`}
+                >
+                  <Icon className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {isAdjustmentsGroup && (
+            <div className="grid grid-cols-5 gap-0.5 pt-0.5 border-t border-[#1C2740]">
+              {(
+                [
+                  { id: 'fx', label: 'FX', icon: Sparkles, testId: 'prop-tab-fx-sub' },
+                  { id: 'animation', label: 'Anim', icon: Activity, testId: 'prop-tab-animation' },
+                  { id: 'trans', label: 'Trans', icon: Shuffle, testId: 'prop-tab-trans' },
+                  { id: 'blending', label: 'Blend', icon: Blend, testId: 'prop-tab-blending' },
+                  { id: 'advanced', label: 'Adv', icon: Settings2, testId: 'prop-tab-advanced' },
+                ] as const
+              ).map(({ id, label, icon: Icon, testId }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  data-testid={testId}
+                  onClick={() => setTab(id)}
+                  aria-selected={tab === id}
+                  className={`h-6 px-0.5 rounded text-[9.5px] font-medium inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
+                    tab === id
+                      ? 'bg-[#182338] text-[#23E2B8]'
+                      : 'text-[#8194B2] hover:text-[#EEF2F7] hover:bg-[#11192A]'
+                  }`}
+                >
+                  <Icon className="w-2.5 h-2.5 shrink-0 hidden sm:inline" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -765,7 +873,21 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         ) : tab === 'place' ? (
           <section data-testid="prop-section-place" className="space-y-4">
             <div className="space-y-2 pb-3 border-b border-[#23314C]">
-              <h2 className="text-xs font-semibold text-[#93A3BD]">Environment &amp; Background</h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-[#93A3BD]">Environment &amp; Background</h2>
+                {(isMultiScene || isMultiShot) && (
+                  <span
+                    data-testid="prop-background-scope-badge"
+                    className="px-1.5 py-0.5 rounded bg-[#182338] border border-[#2A3B5E] text-[9px] font-semibold uppercase tracking-wider text-[#F59E22] shrink-0"
+                  >
+                    {activeSelectionScope === 'scene' && isMultiScene
+                      ? activeSceneName || 'Scene'
+                      : isMultiShot && activeShot
+                        ? activeShot.name
+                        : activeSceneName || 'Project'}
+                  </span>
+                )}
+              </div>
               <BackgroundControls
                 background={
                   background ?? { type: 'gradient', colorA: '#0E1422', colorB: '#1E2B44', angle: 135 }
@@ -820,7 +942,92 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           </section>
         ) : tab === 'adjust' ? (
           <section data-testid="prop-section-adjust" className="space-y-4">
-            <h2 className="text-xs font-semibold text-[#93A3BD]">Adjust Shot</h2>
+            <h2 className="text-xs font-semibold text-[#93A3BD]">Active Shot &amp; Composition</h2>
+
+            {/* Shot Breakdown & Camera Framing Override */}
+            {shots.length > 0 && activeShot && (
+              <div
+                data-testid="active-shot-card"
+                className="p-2.5 rounded-xl bg-[#090D16] border border-[#23314C] space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#23E2B8]">Current Shot</span>
+                  <span className="text-[10px] font-mono text-[#8194B2]">
+                    {activeShot.startTime.toFixed(1)}s – {(activeShot.startTime + activeShot.duration).toFixed(1)}s
+                  </span>
+                </div>
+                <select
+                  data-testid="shot-selector"
+                  aria-label="Select shot"
+                  value={activeShot.id}
+                  onChange={(e) => onSelectShot?.(e.target.value)}
+                  className="w-full h-7 px-2 rounded bg-[#121A2B] border border-[#23314C] text-[11px] text-[#EEF2F7]"
+                >
+                  {shots.map((sh) => (
+                    <option key={sh.id} value={sh.id}>
+                      {sh.name} ({sh.duration.toFixed(1)}s)
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] text-[#93A3BD]">Shot Name</span>
+                    <input
+                      type="text"
+                      value={activeShot.name}
+                      onChange={(e) => onUpdateShot?.(activeShot.id, { name: e.target.value })}
+                      className="w-full h-7 px-2 rounded bg-[#121A2B] border border-[#23314C] text-[11px] text-[#EEF2F7]"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] text-[#93A3BD]">Duration (s)</span>
+                    <input
+                      type="number"
+                      min={0.5}
+                      step={0.5}
+                      value={activeShot.duration}
+                      onChange={(e) =>
+                        onUpdateShot?.(activeShot.id, { duration: Math.max(0.5, Number(e.target.value) || 1) })
+                      }
+                      className="w-full h-7 px-2 rounded bg-[#121A2B] border border-[#23314C] text-[11px] font-mono text-[#EEF2F7]"
+                    />
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {onCaptureCameraToShot && (
+                    <button
+                      type="button"
+                      data-testid="shot-capture-camera-btn"
+                      onClick={() => onCaptureCameraToShot(activeShot.id)}
+                      className="h-7 px-2 rounded bg-[#182338] hover:bg-[#223250] border border-[#23E2B8]/40 text-[10px] font-medium text-[#23E2B8]"
+                    >
+                      {activeShot.cameraOverride ? 'Update Framing' : 'Capture Camera'}
+                    </button>
+                  )}
+                  {onPreviewShot && (
+                    <button
+                      type="button"
+                      data-testid="shot-preview-btn"
+                      onClick={() => onPreviewShot(activeShot)}
+                      className="h-7 px-2 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1]"
+                    >
+                      Play Shot
+                    </button>
+                  )}
+                </div>
+                {activeShot.cameraOverride && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateShot?.(activeShot.id, { cameraOverride: undefined })}
+                    className="w-full h-6 rounded bg-[#121A2B] border border-[#23314C] text-[10px] text-[#93A3BD] hover:text-[#EEF2F7]"
+                  >
+                    Clear Shot Camera Override
+                  </button>
+                )}
+              </div>
+            )}
+
+            <h3 className="text-[11px] font-semibold text-[#93A3BD]">Project Composition</h3>
 
             <div className="space-y-3 pb-3 border-b border-[#23314C]">
               <label className="block space-y-1">
@@ -1048,6 +1255,125 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               )}
             </div>
           </section>
+        ) : tab === 'world' ? (
+          <section data-testid="prop-section-world" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">World Depth &amp; Atmosphere</h2>
+              <button
+                type="button"
+                onClick={() => onUpdateWorld?.({ ...DEFAULT_WORLD_SETTINGS }, true)}
+                className="text-[10px] text-[#23E2B8] hover:underline"
+              >
+                Reset World
+              </button>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-[#090D16] border border-[#23314C] space-y-3">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">Parallax Strength</span>
+                  <span className="font-mono text-[#23E2B8]">{Math.round(activeWorld.parallaxStrength)}%</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Parallax strength"
+                  min={0}
+                  max={200}
+                  step={5}
+                  value={activeWorld.parallaxStrength}
+                  onChange={(e) =>
+                    onUpdateWorld?.({ parallaxStrength: Number(e.target.value) }, false)
+                  }
+                  onPointerUp={(e) =>
+                    onUpdateWorld?.(
+                      { parallaxStrength: Number((e.target as HTMLInputElement).value) },
+                      true,
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">Depth Fog</span>
+                  <span className="font-mono text-[#23E2B8]">{Math.round(activeWorld.depthFog)}%</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Depth fog intensity"
+                  data-testid="world-depth-fog-slider"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={activeWorld.depthFog}
+                  onChange={(e) => onUpdateWorld?.({ depthFog: Number(e.target.value) }, false)}
+                  onPointerUp={(e) =>
+                    onUpdateWorld?.(
+                      { depthFog: Number((e.target as HTMLInputElement).value) },
+                      true,
+                    )
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-[#CBD5E1]">Fog Horizon Color</span>
+                <input
+                  type="color"
+                  aria-label="Depth fog color"
+                  value={activeWorld.depthFogColor}
+                  onChange={(e) => onUpdateWorld?.({ depthFogColor: e.target.value }, true)}
+                  className="w-7 h-6 rounded bg-transparent border-0 cursor-pointer"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[10px] text-[#93A3BD]">Near Plane Z</span>
+                  <input
+                    type="number"
+                    min={-30}
+                    max={0}
+                    step={0.5}
+                    value={activeWorld.depthNear}
+                    onChange={(e) =>
+                      onUpdateWorld?.({ depthNear: Number(e.target.value) }, true)
+                    }
+                    className="w-full h-7 px-2 rounded bg-[#121A2B] border border-[#23314C] font-mono text-[11px] text-[#EEF2F7]"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[10px] text-[#93A3BD]">Far Plane Z</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    step={0.5}
+                    value={activeWorld.depthFar}
+                    onChange={(e) =>
+                      onUpdateWorld?.({ depthFar: Number(e.target.value) }, true)
+                    }
+                    className="w-full h-7 px-2 rounded bg-[#121A2B] border border-[#23314C] font-mono text-[11px] text-[#EEF2F7]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-[#23314C]">
+              <LightingPanel
+                lighting={lighting}
+                currentTime={currentTime}
+                onUpdateLighting={(patch, commit) => onUpdateLighting?.(patch, commit)}
+                onSetLightingKfValue={(prop, value, commit) =>
+                  onSetLightingKfValue?.(prop, value, commit)
+                }
+                onToggleLightingKeyframe={(prop) => onToggleLightingKeyframe?.(prop)}
+                onOpenShadows={() => setTab('shadows')}
+              />
+            </div>
+          </section>
         ) : tab === 'shadows' ? (
           <ShadowsPanel
             lighting={lighting}
@@ -1146,7 +1472,17 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         ) : tab === 'camera' ? (
           <section data-testid="prop-section-camera" className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold text-[#93A3BD]">2.5D Camera</h2>
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="text-xs font-semibold text-[#93A3BD] truncate">2.5D Camera</h2>
+                {(isMultiScene || isMultiShot) && activeShot && (
+                  <span
+                    data-testid="prop-camera-scope-badge"
+                    className="px-1.5 py-0.5 rounded bg-[#182338] border border-[#2A3B5E] text-[9px] font-semibold uppercase tracking-wider text-[#38BDF8] shrink-0"
+                  >
+                    {activeShot.name}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 data-testid="prop-reset-camera-btn"
@@ -1270,9 +1606,101 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
             </div>
 
             <div className="space-y-2.5 pt-2 border-t border-[#23314C]">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
-                Lens &amp; Perspective
-              </span>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                  Lens, Focal Length &amp; Framing
+                </span>
+                <span
+                  data-testid="camera-focal-mm-readout"
+                  className="text-[10px] font-mono text-[#23E2B8]"
+                >
+                  {fovToFocalLengthMm(evaluatedCam.fov)} mm
+                </span>
+              </div>
+
+              {/* Focal Length (mm) <-> FOV Bidirectional Control */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#CBD5E1]">Focal Length</span>
+                  <span className="font-mono text-[#EEF2F7]">
+                    {fovToFocalLengthMm(evaluatedCam.fov)} mm (FOV {Math.round(evaluatedCam.fov)}°)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  data-testid="camera-focal-mm-slider"
+                  aria-label="Camera focal length in millimeters"
+                  min={14}
+                  max={135}
+                  step={1}
+                  value={Math.min(135, Math.max(14, Math.round(fovToFocalLengthMm(evaluatedCam.fov))))}
+                  onChange={(e) => onSetCameraPropValue('fov', focalLengthMmToFov(Number(e.target.value)))}
+                  className="w-full"
+                />
+              </div>
+
+              {/* Quick Pan / Tilt / Dolly / Orbit Step Controls */}
+              {onNudgeCameraStep && (
+                <div className="grid grid-cols-4 gap-1" data-testid="camera-quick-rig-controls">
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ x: camera.x - 0.5, targetX: camera.targetX - 0.5 })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#CBD5E1]"
+                  >
+                    Pan L
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ x: camera.x + 0.5, targetX: camera.targetX + 0.5 })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#CBD5E1]"
+                  >
+                    Pan R
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ rotX: (camera.rotX ?? 0) + 4 })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#CBD5E1]"
+                  >
+                    Tilt +
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ rotX: (camera.rotX ?? 0) - 4 })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#CBD5E1]"
+                  >
+                    Tilt −
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ z: Math.max(3, camera.z - 0.8) })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#23E2B8]"
+                  >
+                    Dolly In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ z: Math.min(24, camera.z + 0.8) })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#CBD5E1]"
+                  >
+                    Dolly Out
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ rotY: (camera.rotY ?? 0) - 5 })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#F59E22]"
+                  >
+                    Orbit L
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeCameraStep({ rotY: (camera.rotY ?? 0) + 5 })}
+                    className="h-6 rounded bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[9.5px] text-[#F59E22]"
+                  >
+                    Orbit R
+                  </button>
+                </div>
+              )}
+
               <SliderRow
                 label={CAMERA_PROPERTY_LABELS.zoom}
                 value={evaluatedCam.zoom}
@@ -1834,6 +2262,416 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 onChange={(v) => onSetLayerPropValue(layer.id, 'rotation', v)}
                 onToggleKeyframe={() => onToggleLayerKeyframe(layer.id, 'rotation')}
               />
+
+              {/* 2.5D Plane Tilt (Rotation X & Rotation Y) */}
+              {onUpdateLayerExtra && (
+                <div className="pt-2 border-t border-[#1C2740] space-y-2.5" data-testid="prop-25d-tilt-section">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD]">
+                      2.5D Plane Tilt
+                    </span>
+                    <button
+                      type="button"
+                      disabled={layer.locked}
+                      onClick={() => onUpdateLayerExtra(layer.id, { rotationX: 0, rotationY: 0 }, true)}
+                      className="text-[10px] text-[#23E2B8] hover:underline disabled:opacity-40"
+                    >
+                      Reset Tilt
+                    </button>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#CBD5E1]">Tilt X (Pitch)</span>
+                      <span className="font-mono text-[#EEF2F7]">{Math.round(layer.rotationX ?? 0)}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="2.5D Tilt X"
+                      data-testid="prop-rotation-x-slider"
+                      min={-65}
+                      max={65}
+                      step={1}
+                      disabled={layer.locked}
+                      value={layer.rotationX ?? 0}
+                      onChange={(e) =>
+                        onUpdateLayerExtra(layer.id, { rotationX: Number(e.target.value) }, false)
+                      }
+                      onPointerUp={(e) =>
+                        onUpdateLayerExtra(
+                          layer.id,
+                          { rotationX: Number((e.target as HTMLInputElement).value) },
+                          true,
+                        )
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-[#CBD5E1]">Tilt Y (Yaw)</span>
+                      <span className="font-mono text-[#EEF2F7]">{Math.round(layer.rotationY ?? 0)}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="2.5D Tilt Y"
+                      data-testid="prop-rotation-y-slider"
+                      min={-65}
+                      max={65}
+                      step={1}
+                      disabled={layer.locked}
+                      value={layer.rotationY ?? 0}
+                      onChange={(e) =>
+                        onUpdateLayerExtra(layer.id, { rotationY: Number(e.target.value) }, false)
+                      }
+                      onPointerUp={(e) =>
+                        onUpdateLayerExtra(
+                          layer.id,
+                          { rotationY: Number((e.target as HTMLInputElement).value) },
+                          true,
+                        )
+                      }
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Parent-Child Layer Hierarchy */}
+              {onUpdateLayerExtra && (
+                <div className="pt-2 border-t border-[#1C2740] space-y-1.5" data-testid="prop-hierarchy-section">
+                  <label className="block space-y-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                      Parent Layer (Follow Transform)
+                    </span>
+                    <select
+                      data-testid="prop-parent-select"
+                      aria-label="Parent layer"
+                      disabled={layer.locked}
+                      value={layer.parentId ?? ''}
+                      onChange={(e) =>
+                        onUpdateLayerExtra(
+                          layer.id,
+                          { parentId: e.target.value ? e.target.value : null },
+                          true,
+                        )
+                      }
+                      className="w-full h-7 px-2 rounded bg-[#090D16] border border-[#23314C] text-[11px] text-[#EEF2F7] focus:outline-none focus:border-[#23E2B8]"
+                    >
+                      <option value="">None (World Space)</option>
+                      {allLayers
+                        .filter((cand) => {
+                          if (cand.id === layer.id || cand.type === 'audio') return false;
+                          // Prevent parent cycle
+                          let cur: Layer | undefined = cand;
+                          const seen = new Set<string>([layer.id]);
+                          while (cur?.parentId) {
+                            if (seen.has(cur.parentId)) return false;
+                            seen.add(cur.parentId);
+                            cur = allLayers.find((x) => x.id === cur?.parentId);
+                          }
+                          return true;
+                        })
+                        .map((cand) => (
+                          <option key={cand.id} value={cand.id}>
+                            {cand.name}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              {/* 2.5D Depth Map Relief (True Shader Height Displacement on Flat Media) */}
+              {onUpdateLayerExtra && (
+                <div className="pt-2 border-t border-[#1C2740] space-y-2" data-testid="prop-depth25d-section">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD]">
+                      2.5D Depth Relief
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-[#EEF2F7] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="prop-depth25d-toggle"
+                        disabled={layer.locked}
+                        checked={Boolean(layer.depth25D?.enabled)}
+                        onChange={(e) => {
+                          const prevDepth: LayerDepth25DConfig = layer.depth25D ?? {
+                            enabled: false,
+                            mode: 'depthMap',
+                            depthIntensity: 65,
+                            nearPlane: -4,
+                            farPlane: 4,
+                            displacementBias: 0,
+                          };
+                          onUpdateLayerExtra(
+                            layer.id,
+                            { depth25D: { ...prevDepth, enabled: e.target.checked } },
+                            true,
+                          );
+                        }}
+                        className="accent-[#23E2B8]"
+                      />
+                      <span>Enable</span>
+                    </label>
+                  </div>
+
+                  {layer.depth25D?.enabled && (
+                    <div className="space-y-2 p-2 rounded-lg bg-[#090D16] border border-[#23314C]">
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px]">
+                          <span className="text-[#CBD5E1]">Relief Strength</span>
+                          <span className="font-mono text-[#23E2B8]">
+                            {Math.round(layer.depth25D.depthIntensity)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="2.5D depth relief strength"
+                          data-testid="prop-depth25d-intensity"
+                          min={0}
+                          max={200}
+                          step={5}
+                          disabled={layer.locked}
+                          value={layer.depth25D.depthIntensity}
+                          onChange={(e) =>
+                            onUpdateLayerExtra(
+                              layer.id,
+                              {
+                                depth25D: {
+                                  ...layer.depth25D!,
+                                  depthIntensity: Number(e.target.value),
+                                },
+                              },
+                              false,
+                            )
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateLayerExtra(
+                              layer.id,
+                              {
+                                depth25D: {
+                                  ...layer.depth25D!,
+                                  depthIntensity: Number((e.target as HTMLInputElement).value),
+                                },
+                              },
+                              true,
+                            )
+                          }
+                          className="w-full"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px]">
+                          <span className="text-[#CBD5E1]">Height Bias</span>
+                          <span className="font-mono text-[#EEF2F7]">
+                            {layer.depth25D.displacementBias.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="2.5D displacement bias"
+                          min={-0.6}
+                          max={0.6}
+                          step={0.05}
+                          disabled={layer.locked}
+                          value={layer.depth25D.displacementBias}
+                          onChange={(e) =>
+                            onUpdateLayerExtra(
+                              layer.id,
+                              {
+                                depth25D: {
+                                  ...layer.depth25D!,
+                                  displacementBias: Number(e.target.value),
+                                },
+                              },
+                              false,
+                            )
+                          }
+                          onPointerUp={(e) =>
+                            onUpdateLayerExtra(
+                              layer.id,
+                              {
+                                depth25D: {
+                                  ...layer.depth25D!,
+                                  displacementBias: Number((e.target as HTMLInputElement).value),
+                                },
+                              },
+                              true,
+                            )
+                          }
+                          className="w-full"
+                        />
+                      </div>
+
+                      {layer.type === 'image' && (
+                        <button
+                          type="button"
+                          data-testid="generate-depth-map-btn"
+                          disabled={generatingDepth || layer.locked}
+                          onClick={async () => {
+                            setGeneratingDepth(true);
+                            try {
+                              const depthMapSrc = await buildDepthMapDataUrl(layer.content.src, {
+                                bias: layer.depth25D?.displacementBias ?? 0,
+                              });
+                              if (depthMapSrc) {
+                                onUpdateLayerExtra(
+                                  layer.id,
+                                  {
+                                    depth25D: {
+                                      ...layer.depth25D!,
+                                      enabled: true,
+                                      mode: 'depthMap',
+                                      depthMapSrc,
+                                    },
+                                  },
+                                  true,
+                                );
+                              }
+                            } finally {
+                              setGeneratingDepth(false);
+                            }
+                          }}
+                          className="w-full h-7 rounded bg-[#182338] hover:bg-[#223250] border border-[#23E2B8]/40 text-[10px] font-semibold text-[#23E2B8] disabled:opacity-50"
+                        >
+                          {generatingDepth
+                            ? 'Computing 2.5D Relief Map...'
+                            : layer.depth25D.depthMapSrc
+                              ? 'Regenerate 2.5D Relief Map'
+                              : 'Generate 2.5D Relief Map'}
+                        </button>
+                      )}
+                      <p className="text-[9.5px] text-[#8194B2] leading-snug">
+                        Displaces front surface depth on tilted/moving cameras (2.5D relief, not full 360° geometry).
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Surface Materials */}
+              {onUpdateLayerExtra && (
+                <div className="pt-2 border-t border-[#1C2740] space-y-2" data-testid="prop-materials-section">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                    Surface Material &amp; Lighting Response
+                  </span>
+                  {(() => {
+                    const mat: LayerMaterialConfig = layer.material ?? {
+                      lightingResponse: 100,
+                      roughness: 50,
+                      specular: 25,
+                      shadowCast: true,
+                      shadowReceive: true,
+                    };
+                    return (
+                      <div className="space-y-2 p-2 rounded-lg bg-[#090D16] border border-[#23314C]">
+                        <div className="space-y-0.5">
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-[#CBD5E1]">Light Response</span>
+                            <span className="font-mono text-[#EEF2F7]">{Math.round(mat.lightingResponse)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={200}
+                            step={5}
+                            value={mat.lightingResponse}
+                            onChange={(e) =>
+                              onUpdateLayerExtra(
+                                layer.id,
+                                { material: { ...mat, lightingResponse: Number(e.target.value) } },
+                                false,
+                              )
+                            }
+                            onPointerUp={(e) =>
+                              onUpdateLayerExtra(
+                                layer.id,
+                                {
+                                  material: {
+                                    ...mat,
+                                    lightingResponse: Number((e.target as HTMLInputElement).value),
+                                  },
+                                },
+                                true,
+                              )
+                            }
+                            className="w-full"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-[#CBD5E1]">Roughness</span>
+                              <span className="font-mono text-[#EEF2F7]">{Math.round(mat.roughness)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={mat.roughness}
+                              onChange={(e) =>
+                                onUpdateLayerExtra(
+                                  layer.id,
+                                  { material: { ...mat, roughness: Number(e.target.value) } },
+                                  false,
+                                )
+                              }
+                              onPointerUp={(e) =>
+                                onUpdateLayerExtra(
+                                  layer.id,
+                                  {
+                                    material: {
+                                      ...mat,
+                                      roughness: Number((e.target as HTMLInputElement).value),
+                                    },
+                                  },
+                                  true,
+                                )
+                              }
+                              className="w-full"
+                            />
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[10px]">
+                              <span className="text-[#CBD5E1]">Specular</span>
+                              <span className="font-mono text-[#EEF2F7]">{Math.round(mat.specular)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={mat.specular}
+                              onChange={(e) =>
+                                onUpdateLayerExtra(
+                                  layer.id,
+                                  { material: { ...mat, specular: Number(e.target.value) } },
+                                  false,
+                                )
+                              }
+                              onPointerUp={(e) =>
+                                onUpdateLayerExtra(
+                                  layer.id,
+                                  {
+                                    material: {
+                                      ...mat,
+                                      specular: Number((e.target as HTMLInputElement).value),
+                                    },
+                                  },
+                                  true,
+                                )
+                              }
+                              className="w-full"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
             </section>
             )}
 

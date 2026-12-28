@@ -1,13 +1,13 @@
-name: Build & Upload macOS DMG to Existing v1.0.0 Release
+name: Build & Upload macOS DMG to GitHub Release
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Existing GitHub Release tag to attach macOS DMGs to (locked to v1.0.0)'
+        description: 'GitHub Release tag to attach macOS DMGs to (e.g., v1.2.0)'
         required: true
         type: string
-        default: 'v1.0.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: read
@@ -15,7 +15,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS DMG (x64 & arm64)
-    runs-on: macos-15-intel
+    runs-on: macos-15
     permissions:
       contents: read
     steps:
@@ -24,10 +24,11 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ "$RELEASE_TAG" != "v1.0.0" ]; then
-            echo "Error: release_tag must be exactly v1.0.0 (got: '$RELEASE_TAG')."
+          if [[ "$RELEASE_TAG" != v* ]]; then
+            echo "Error: release_tag must start with 'v' (got: '$RELEASE_TAG')."
             exit 1
           fi
+          echo "Target Release Tag: $RELEASE_TAG"
 
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -68,8 +69,14 @@ jobs:
         run: |
           if [ -z "${CSC_LINK//[[:space:]]/}" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+            export MAC_IDENTITY_FLAG="-c.mac.identity=null"
+          else
+            export MAC_IDENTITY_FLAG=""
           fi
-          bun run build:mac
+          
+          node prepare-web.mjs
+          bun x electron-builder --mac dmg --arm64 --x64 --config electron-builder.yml --publish never $MAC_IDENTITY_FLAG
         env:
           # Optional code signing secrets (configured in GitHub Settings -> Secrets)
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -79,25 +86,36 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
 
-      - name: Verify Both macOS DMG Files Exist
+      - name: Verify Generated macOS DMG Files
         shell: bash
         run: |
-          test -f desktop/release/Designocreate-1.0.0-x64.dmg
-          test -f desktop/release/Designocreate-1.0.0-arm64.dmg
+          echo "=== Generated macOS DMG Files ==="
           ls -lh desktop/release/*.dmg
+          DMG_COUNT=$(ls -1 desktop/release/*.dmg 2>/dev/null | wc -l)
+          if [ "$DMG_COUNT" -eq 0 ]; then
+            echo "Error: Build completed but no .dmg files were generated in desktop/release!"
+            exit 1
+          fi
+          echo "Verified $DMG_COUNT DMG installer(s) generated."
+
+      - name: Stage Artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-dmgs
+          cp desktop/release/*.dmg dist-dmgs/
+          echo "Staged DMGs:"
+          ls -lh dist-dmgs/
 
       - name: Upload macOS DMG Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-macos-v1.0.0
-          path: |
-            desktop/release/Designocreate-1.0.0-x64.dmg
-            desktop/release/Designocreate-1.0.0-arm64.dmg
+          name: desktop-macos-dmgs
+          path: dist-dmgs/*.dmg
           if-no-files-found: error
           retention-days: 7
 
   upload-macos-release:
-    name: Upload macOS DMGs to Existing Release v1.0.0
+    name: Upload macOS DMGs to GitHub Release
     needs: build-macos
     runs-on: ubuntu-latest
     permissions:
@@ -106,7 +124,7 @@ jobs:
       - name: Download macOS DMG Artifact
         uses: actions/download-artifact@v4
         with:
-          name: desktop-macos-v1.0.0
+          name: desktop-macos-dmgs
           path: desktop-macos
 
       - name: Verify Existing Tag & Release and Upload DMGs
@@ -116,19 +134,18 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ "$RELEASE_TAG" != "v1.0.0" ]; then
-            echo "Error: release_tag must be exactly v1.0.0 (got: '$RELEASE_TAG')."
-            exit 1
-          fi
-
           # Verify both the git tag and the existing GitHub Release exist before uploading
           gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" >/dev/null
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
 
-          X64_DMG="desktop-macos/Designocreate-1.0.0-x64.dmg"
-          ARM64_DMG="desktop-macos/Designocreate-1.0.0-arm64.dmg"
-          test -f "$X64_DMG"
-          test -f "$ARM64_DMG"
+          echo "=== Found Downloaded DMGs for Upload ==="
+          ls -lh desktop-macos/*.dmg
+          DMG_COUNT=$(ls -1 desktop-macos/*.dmg 2>/dev/null | wc -l)
+          if [ "$DMG_COUNT" -eq 0 ]; then
+            echo "Error: No DMG files downloaded to upload!"
+            exit 1
+          fi
 
-          # Upload only the two DMG files without --clobber so existing assets are never replaced
-          gh release upload "$RELEASE_TAG" "$X64_DMG" "$ARM64_DMG" --repo "$GITHUB_REPOSITORY"
+          # Upload all DMG files without --clobber so other release assets are safely preserved
+          gh release upload "$RELEASE_TAG" desktop-macos/*.dmg --repo "$GITHUB_REPOSITORY"
+          echo "Successfully uploaded $DMG_COUNT DMG file(s) to release $RELEASE_TAG."

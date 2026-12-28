@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Grid3X3,
   Hand,
   Maximize,
@@ -38,8 +39,9 @@ import {
   type TouchPoint,
 } from '../engine/touchGestures';
 import { getActiveCaption, getActiveWordIndex } from '../engine/captions';
-import type { CaptionBlock, LayerMotionPath, Project, ProjectCaptions, ShapeLayer, VectorPathData } from '../engine/types';
+import type { CaptionBlock, LayerMotionPath, PreviewQuality, Project, ProjectCaptions, ShapeLayer, VectorPathData } from '../engine/types';
 import { DesignocreateRenderer } from '../renderer/sceneEngine';
+import { ASSET_DND_MIME, type DragAssetPayload } from './LeftResourceSidebar';
 import { MotionPathOverlay } from './MotionPathOverlay';
 import { ObjectTransformOverlay, type ObjectTransformPatch } from './ObjectTransformOverlay';
 import { StickmanJointOverlay } from './StickmanJointOverlay';
@@ -97,6 +99,11 @@ interface PreviewStageProps {
   onFullscreenChange?: (isFullscreen: boolean) => void;
   showSafeAreas?: boolean;
   onToggleSafeAreas?: () => void;
+  previewQuality?: PreviewQuality;
+  onChangePreviewQuality?: (quality: PreviewQuality) => void;
+  toolbarMinimized?: boolean;
+  onToggleToolbarMinimized?: () => void;
+  onDropStageAsset?: (payload: DragAssetPayload | null, files: File[], worldX: number, worldY: number) => void;
   captureThumbnailRef?: React.MutableRefObject<(() => string | null) | null>;
   getTooltip?: (label: string, shortcutId: string) => string;
 }
@@ -136,6 +143,11 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   onFullscreenChange,
   showSafeAreas = false,
   onToggleSafeAreas,
+  previewQuality = 'high',
+  onChangePreviewQuality,
+  toolbarMinimized: controlledToolbarMinimized,
+  onToggleToolbarMinimized,
+  onDropStageAsset,
   captureThumbnailRef,
   getTooltip,
 }, ref) => {
@@ -163,6 +175,19 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [stageZoom, setStageZoom] = useState(1);
   const [showZoomMenu, setShowZoomMenu] = useState(false);
+  const [internalToolbarMinimized, setInternalToolbarMinimized] = useState(false);
+  const toolbarMinimized = controlledToolbarMinimized ?? internalToolbarMinimized;
+  const handleToggleToolbarMinimized = useCallback(() => {
+    setShowZoomMenu(false);
+    if (onToggleToolbarMinimized) {
+      onToggleToolbarMinimized();
+    } else {
+      setInternalToolbarMinimized((v) => !v);
+    }
+  }, [onToggleToolbarMinimized]);
+  useEffect(() => {
+    if (toolbarMinimized) setShowZoomMenu(false);
+  }, [toolbarMinimized]);
   const [isSpaceHeld, setIsSpaceHeld] = useState(false);
   const zoomMenuRef = useRef<HTMLDivElement>(null);
   const [stageContextMenu, setStageContextMenu] = useState<{
@@ -170,6 +195,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
     y: number;
     hitLayerId: string | null;
   } | null>(null);
+  const [stageDropActive, setStageDropActive] = useState(false);
 
   const panDragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
   const activeTouchPointersRef = useRef<Map<number, TouchPoint>>(new Map());
@@ -331,6 +357,10 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   useEffect(() => {
     engineRef.current?.setShowGrid(showGrid);
   }, [showGrid]);
+
+  useEffect(() => {
+    engineRef.current?.setPreviewQuality(previewQuality);
+  }, [engineInstance, previewQuality]);
 
   const selectedLayerObj = project.layers.find((l) => l.id === selectedLayerId) ?? null;
   const editingPathLayer: ShapeLayer | null =
@@ -777,31 +807,17 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
       aria-label="2.5D Preview stage"
       className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#090D16] overflow-hidden"
     >
-      {/* Fitted aspect-ratio canvas area */}
+      {/* Docked Collapsible Preview Toolbar */}
       <div
-        ref={stageWrapperRef}
-        className={`flex-1 min-h-0 flex items-center justify-center relative overflow-hidden ${
-          isFullscreen && !document.fullscreenElement ? 'fixed inset-0 z-50 bg-[#090D16]' : ''
+        data-testid="preview-view-controls"
+        aria-hidden={toolbarMinimized}
+        className={`shrink-0 flex items-center justify-between gap-2 px-3 bg-[#0E1422] border-b transition-[height,opacity] duration-200 ease-out overflow-visible z-30 ${
+          toolbarMinimized
+            ? 'h-0 opacity-0 invisible pointer-events-none border-b-0 overflow-hidden'
+            : 'h-10 opacity-100 visible border-[#1D2840]'
         }`}
       >
-        {isFullscreen && !document.fullscreenElement && (
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            aria-label="Exit fullscreen preview"
-            data-testid="exit-theater-preview-btn"
-            className="absolute top-3 right-3 z-50 h-10 px-3 rounded-xl bg-[#121A2B]/90 border border-[#23314C] text-xs font-semibold text-[#EEF2F7] inline-flex items-center gap-1.5 shadow-xl"
-          >
-            <Minimize2 className="w-4 h-4 text-[#23E2B8]" />
-            <span>Exit Preview</span>
-          </button>
-        )}
-
-        {/* Floating Compact Preview View Controls */}
-        <div
-          data-testid="preview-view-controls"
-          className="absolute top-3 left-3 z-30 flex items-center gap-0.5 sm:gap-1 p-1 rounded-xl bg-[#0E1422]/90 backdrop-blur-md border border-[#23314C] shadow-xl text-[#93A3BD]"
-        >
+        <div className="flex items-center gap-0.5 sm:gap-1 min-w-0 text-[#93A3BD]">
           {/* Hand / Pan Tool */}
           <button
             type="button"
@@ -942,7 +958,87 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
+
+          {onChangePreviewQuality && (
+            <>
+              <div className="w-px h-3.5 bg-[#23314C] mx-0.5" />
+              <select
+                data-testid="preview-quality-select"
+                aria-label="Preview quality"
+                title="Live stage preview resolution (does not limit export resolution)"
+                value={previewQuality}
+                onChange={(e) => onChangePreviewQuality(e.target.value as PreviewQuality)}
+                className="h-7 px-1.5 rounded-lg bg-[#121A2B] border border-[#23314C] text-[10px] font-medium text-[#CBD5E1] focus:outline-none focus:border-[#23E2B8] cursor-pointer"
+              >
+                <option value="draft">Draft</option>
+                <option value="balanced">Balanced</option>
+                <option value="high">High</option>
+                <option value="ultra">Ultra</option>
+              </select>
+            </>
+          )}
         </div>
+
+        {/* Right-aligned toolbar actions: Fullscreen + Minimize */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            data-testid="preview-toolbar-fullscreen"
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview'}
+            title={isFullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview'}
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] transition-colors"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            data-testid="preview-toolbar-minimize"
+            onClick={handleToggleToolbarMinimized}
+            aria-label="Minimize preview toolbar"
+            aria-expanded={!toolbarMinimized}
+            title="Minimize preview toolbar"
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] transition-colors"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Fitted aspect-ratio canvas area */}
+      <div
+        ref={stageWrapperRef}
+        className={`flex-1 min-h-0 flex items-center justify-center relative overflow-hidden ${
+          isFullscreen && !document.fullscreenElement ? 'fixed inset-0 z-50 bg-[#090D16]' : ''
+        }`}
+      >
+        {toolbarMinimized && !isFullscreen && (
+          <button
+            type="button"
+            data-testid="preview-toolbar-expand"
+            onClick={handleToggleToolbarMinimized}
+            aria-label="Expand preview toolbar"
+            aria-expanded={false}
+            title="Expand preview toolbar"
+            className="absolute top-2 right-2 z-30 h-7 px-2 rounded-lg bg-[#0E1422]/90 hover:bg-[#182338] border border-[#23314C] text-[#93A3BD] hover:text-[#23E2B8] inline-flex items-center gap-1 text-[10px] font-medium shadow-lg transition-colors"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+            <span>Toolbar</span>
+          </button>
+        )}
+
+        {isFullscreen && !document.fullscreenElement && (
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="Exit fullscreen preview"
+            data-testid="exit-theater-preview-btn"
+            className="absolute top-3 right-3 z-50 h-10 px-3 rounded-xl bg-[#121A2B]/90 border border-[#23314C] text-xs font-semibold text-[#EEF2F7] inline-flex items-center gap-1.5 shadow-xl"
+          >
+            <Minimize2 className="w-4 h-4 text-[#23E2B8]" />
+            <span>Exit Preview</span>
+          </button>
+        )}
 
         <div
           data-testid="preview-frame"
@@ -963,6 +1059,39 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
+          onDragOver={(e) => {
+            if (!onDropStageAsset) return;
+            const hasAsset = e.dataTransfer?.types?.includes(ASSET_DND_MIME);
+            const hasFiles = e.dataTransfer?.types?.includes('Files');
+            if (!hasAsset && !hasFiles) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            if (!stageDropActive) setStageDropActive(true);
+          }}
+          onDragLeave={() => {
+            if (stageDropActive) setStageDropActive(false);
+          }}
+          onDrop={(e) => {
+            setStageDropActive(false);
+            if (!onDropStageAsset) return;
+            const rawAsset = e.dataTransfer?.getData(ASSET_DND_MIME);
+            const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+            if (!rawAsset && files.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            let payload: DragAssetPayload | null = null;
+            if (rawAsset) {
+              try {
+                payload = JSON.parse(rawAsset) as DragAssetPayload;
+              } catch {
+                payload = null;
+              }
+            }
+            const worldPt = engineRef.current?.projectClientToZPlane(e.clientX, e.clientY, 0);
+            const wx = worldPt ? Number(worldPt.x.toFixed(2)) : 0;
+            const wy = worldPt ? Number(worldPt.y.toFixed(2)) : 0;
+            onDropStageAsset(payload, files, wx, wy);
+          }}
           onContextMenu={(e) => {
             if (penMode !== 'none') return;
             e.preventDefault();
@@ -974,6 +1103,8 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
             setStageContextMenu({ x: e.clientX, y: e.clientY, hitLayerId });
           }}
           className={`relative overflow-visible touch-none select-none ${
+            stageDropActive ? 'ring-2 ring-[#23E2B8] rounded-lg' : ''
+          } ${
             penMode === 'draw'
               ? 'cursor-crosshair'
               : penMode === 'edit'

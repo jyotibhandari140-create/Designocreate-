@@ -30,6 +30,7 @@ nsis:
 mac:
   icon: build/icon.png
   category: public.app-category.video
+  identity: null
   target:
     - target: dmg
       arch:

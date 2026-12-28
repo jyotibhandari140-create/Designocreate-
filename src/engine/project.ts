@@ -130,6 +130,24 @@ export function validateProject(raw: unknown): { ok: true; project: Project } | 
       : {}),
     layers: obj.layers as Layer[],
     assets: Array.isArray(obj.assets) ? (obj.assets as ProjectAsset[]) : [],
+    ...(obj.captions && typeof obj.captions === 'object'
+      ? { captions: obj.captions as Project['captions'] }
+      : {}),
+    ...(obj.audioSettings && typeof obj.audioSettings === 'object'
+      ? { audioSettings: obj.audioSettings as Project['audioSettings'] }
+      : {}),
+    ...(Array.isArray(obj.tracks) ? { tracks: obj.tracks as Project['tracks'] } : {}),
+    ...(Array.isArray(obj.scenes) ? { scenes: obj.scenes as Project['scenes'] } : {}),
+    ...(Array.isArray(obj.shots) ? { shots: obj.shots as Project['shots'] } : {}),
+    ...(Array.isArray(obj.scriptLines)
+      ? { scriptLines: obj.scriptLines as Project['scriptLines'] }
+      : {}),
+    ...(obj.world && typeof obj.world === 'object'
+      ? { world: obj.world as Project['world'] }
+      : {}),
+    ...(obj.directorMode && typeof obj.directorMode === 'object'
+      ? { directorMode: obj.directorMode as Project['directorMode'] }
+      : {}),
     metadata:
       obj.metadata && typeof obj.metadata === 'object'
         ? (obj.metadata as Record<string, unknown>)
