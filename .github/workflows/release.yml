@@ -126,9 +126,9 @@ jobs:
           ls -lh release/
           
           if [ "${{ matrix.platform }}" == "macos" ]; then
-            ARM64_COUNT=$(ls -1 release/*arm64*.dmg release/*aarch64*.dmg 2>/dev/null | wc -l)
-            X64_COUNT=$(ls -1 release/*x64*.dmg release/*intel*.dmg release/*x86_64*.dmg 2>/dev/null | wc -l)
-            DMG_COUNT=$(ls -1 release/*.dmg 2>/dev/null | wc -l)
+            ARM64_COUNT=$(find release -maxdepth 1 -type f \( -iname "*arm64*.dmg" -o -iname "*aarch64*.dmg" \) | wc -l)
+            X64_COUNT=$(find release -maxdepth 1 -type f \( -iname "*x64*.dmg" -o -iname "*intel*.dmg" -o -iname "*x86_64*.dmg" \) | wc -l)
+            DMG_COUNT=$(find release -maxdepth 1 -type f -iname "*.dmg" | wc -l)
             if [ "$ARM64_COUNT" -eq 0 ] || [ "$X64_COUNT" -eq 0 ]; then
               echo "Error: macOS build must produce both ARM64 and x64 .dmg files (found ARM64=$ARM64_COUNT, x64=$X64_COUNT, total=$DMG_COUNT)."
               exit 1
@@ -149,11 +149,24 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-artifact
+          shopt -s nullglob
           cp desktop/release/*.exe dist-artifact/ 2>/dev/null || true
+          cp desktop/release/*.exe.blockmap dist-artifact/ 2>/dev/null || true
           cp desktop/release/*.dmg dist-artifact/ 2>/dev/null || true
           cp desktop/release/*.AppImage dist-artifact/ 2>/dev/null || true
           echo "Staged installer artifacts for ${{ matrix.platform }}:"
           ls -lh dist-artifact/
+          ANDROID_COUNT=$(find dist-artifact -maxdepth 1 -type f \( -iname "*.apk" -o -iname "*.aab" \) | wc -l)
+          if [ "$ANDROID_COUNT" -ne 0 ]; then
+            echo "Error: Android packages are excluded from Designocreate releases."
+            exit 1
+          fi
+          EMPTY_COUNT=$(find dist-artifact -maxdepth 1 -type f -size 0 | wc -l)
+          if [ "$EMPTY_COUNT" -ne 0 ]; then
+            echo "Error: Empty (0-byte) artifact detected for ${{ matrix.platform }}."
+            find dist-artifact -maxdepth 1 -type f -size 0 -print
+            exit 1
+          fi
           BINARY_COUNT=$(find dist-artifact -maxdepth 1 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" \) | wc -l)
           if [ "$BINARY_COUNT" -eq 0 ]; then
             echo "Error: No installer artifact produced for ${{ matrix.platform }}."
@@ -190,16 +203,31 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-release
-          find dist-release -mindepth 2 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" \) -exec mv {} dist-release/ \; 2>/dev/null || true
-          echo "=== Collected Release Binaries in dist-release ==="
+          find dist-release -mindepth 2 -type f \( -name "*.exe" -o -name "*.exe.blockmap" -o -name "*.dmg" -o -name "*.AppImage" \) -exec mv {} dist-release/ \; 2>/dev/null || true
+          # Remove any stray subdirectory shells after flattening
+          find dist-release -mindepth 1 -type d -empty -delete 2>/dev/null || true
+          echo "=== Collected Release Binaries & Supporting Files in dist-release ==="
           ls -lh dist-release/
 
+          ANDROID_COUNT=$(find dist-release -maxdepth 1 -type f \( -iname "*.apk" -o -iname "*.aab" \) | wc -l)
+          if [ "$ANDROID_COUNT" -ne 0 ]; then
+            echo "Error: Android packages are excluded and must not be attached to releases."
+            exit 1
+          fi
+          EMPTY_COUNT=$(find dist-release -maxdepth 1 -type f -size 0 | wc -l)
+          if [ "$EMPTY_COUNT" -ne 0 ]; then
+            echo "Error: Found empty (0-byte) release artifact(s); aborting draft release upload."
+            find dist-release -maxdepth 1 -type f -size 0 -print
+            exit 1
+          fi
+
           WIN_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.exe" | wc -l)
+          WIN_BLOCKMAP_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.exe.blockmap" | wc -l)
           MAC_ARM64_COUNT=$(find dist-release -maxdepth 1 -type f \( -iname "*arm64*.dmg" -o -iname "*aarch64*.dmg" \) | wc -l)
           MAC_X64_COUNT=$(find dist-release -maxdepth 1 -type f \( -iname "*x64*.dmg" -o -iname "*intel*.dmg" -o -iname "*x86_64*.dmg" \) | wc -l)
           LINUX_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.AppImage" | wc -l)
 
-          echo "Artifact counts -> Windows .exe: $WIN_COUNT | macOS ARM64 .dmg: $MAC_ARM64_COUNT | macOS x64 .dmg: $MAC_X64_COUNT | Linux .AppImage: $LINUX_COUNT"
+          echo "Artifact counts -> Windows .exe: $WIN_COUNT (.blockmap: $WIN_BLOCKMAP_COUNT) | macOS ARM64 .dmg: $MAC_ARM64_COUNT | macOS x64 .dmg: $MAC_X64_COUNT | Linux .AppImage: $LINUX_COUNT"
 
           MISSING=0
           if [ "$WIN_COUNT" -eq 0 ]; then echo "Error: Missing Windows .exe installer."; MISSING=1; fi
@@ -225,6 +253,11 @@ jobs:
             VERSION=$(node -p "require('../package.json').version")
             TAG="v${VERSION}"
           fi
+          PKG_VERSION=$(node -p "require('../package.json').version")
+          if [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "Error: Target release version ($VERSION) does not match package.json version ($PKG_VERSION)."
+            exit 1
+          fi
           if echo "$VERSION" | grep -Eqi '(alpha|beta|rc|preview|pre)'; then
             CHANNEL="beta"
             IS_PRERELEASE="true"
@@ -232,16 +265,18 @@ jobs:
             CHANNEL="stable"
             IS_PRERELEASE="false"
           fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
           shopt -s nullglob
-          BINARIES=(*.exe *.dmg *.AppImage)
-          if [ ${#BINARIES[@]} -eq 0 ]; then
+          DIST_FILES=(*.exe *.exe.blockmap *.dmg *.AppImage)
+          if [ ${#DIST_FILES[@]} -eq 0 ]; then
             echo "Error: Cannot generate checksums without desktop installer binaries."
             exit 1
           fi
-          sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+          sha256sum "${DIST_FILES[@]}" > SHA256SUMS.txt
           echo "=== Verifying SHA256SUMS.txt ==="
           sha256sum -c SHA256SUMS.txt
 
@@ -250,7 +285,7 @@ jobs:
             const crypto = require('crypto');
             const [version, tagName, repo, channel, macSignedStr] = process.argv.slice(1);
             const macSigned = macSignedStr === 'true';
-            const files = fs.readdirSync('.').filter(f => /\.(exe|dmg|AppImage)$/i.test(f));
+            const files = fs.readdirSync('.').filter(f => /\.(exe|exe\.blockmap|dmg|AppImage)$/i.test(f)).sort();
             const makeEntry = (fileName) => {
               const buf = fs.readFileSync(fileName);
               const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
@@ -288,16 +323,26 @@ jobs:
 
             // Strictly validate generated update.json and cross-check SHA256SUMS.txt
             const parsed = JSON.parse(fs.readFileSync('update.json', 'utf8'));
+            if (parsed.version !== version || parsed.tagName !== tagName) {
+              throw new Error('update.json version/tagName mismatch.');
+            }
+            const expectedPrefix = 'https://github.com/' + repo + '/releases/download/' + tagName + '/';
             const requiredPlatforms = ['windows', 'macosArm64', 'macosX64', 'linux'];
             for (const key of requiredPlatforms) {
               const entry = parsed.platforms && parsed.platforms[key];
-              if (!entry || !entry.fileName || !(entry.size > 0) || !/^[a-f0-9]{64}$/.test(entry.sha256) || !entry.downloadUrl.startsWith('https://github.com/')) {
+              if (
+                !entry ||
+                !entry.fileName ||
+                !(entry.size > 0) ||
+                !/^[a-f0-9]{64}$/.test(entry.sha256) ||
+                entry.downloadUrl !== expectedPrefix + encodeURIComponent(entry.fileName)
+              ) {
                 throw new Error('Invalid or missing update.json entry for platform: ' + key);
               }
             }
             const sums = fs.readFileSync('SHA256SUMS.txt', 'utf8').trim().split(/\r?\n/);
             if (sums.length !== files.length) {
-              throw new Error('SHA256SUMS.txt entry count (' + sums.length + ') does not match installer count (' + files.length + ').');
+              throw new Error('SHA256SUMS.txt entry count (' + sums.length + ') does not match distributable file count (' + files.length + ').');
             }
             for (const asset of parsed.assets) {
               const expectedLine = asset.sha256 + '  ' + asset.fileName;
@@ -305,23 +350,87 @@ jobs:
                 throw new Error('SHA256SUMS.txt missing matching entry for ' + asset.fileName);
               }
             }
-            console.log('Validated update.json and SHA256SUMS.txt for all ' + requiredPlatforms.length + ' required platform targets.');
+            console.log('Validated update.json and SHA256SUMS.txt for ' + files.length + ' files across all ' + requiredPlatforms.length + ' required platform targets.');
           " "$VERSION" "$TAG" "${{ github.repository }}" "$CHANNEL" "$MAC_SIGNED"
+
+          {
+            echo "upload_files<<EOF"
+            for f in "${DIST_FILES[@]}" SHA256SUMS.txt update.json; do
+              echo "dist-release/$f"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
           ls -lh
           cat SHA256SUMS.txt
 
-      - name: Create Draft GitHub Release and Upload Verified Artifacts
+      - name: Create or Update Draft GitHub Release and Upload Verified Artifacts
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist-release/*.exe
-            dist-release/*.dmg
-            dist-release/*.AppImage
-            dist-release/SHA256SUMS.txt
-            dist-release/update.json
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: Designocreate ${{ steps.meta.outputs.tag_name }}
+          files: ${{ steps.meta.outputs.upload_files }}
+          fail_on_unmatched_files: true
           draft: true
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Uploaded Draft Release Assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag_name }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const crypto = require('crypto');
+            const { execFileSync } = require('child_process');
+
+            const repo = process.env.GITHUB_REPOSITORY;
+            const tag = process.env.RELEASE_TAG;
+            const raw = execFileSync('gh', ['release', 'view', tag, '--repo', repo, '--json', 'isDraft,url,assets'], { encoding: 'utf8' });
+            const rel = JSON.parse(raw);
+            if (rel.isDraft !== true) {
+              throw new Error('Safety violation: GitHub Release ' + tag + ' is not a Draft!');
+            }
+
+            const localFiles = fs.readdirSync('dist-release').filter(f => fs.statSync(path.join('dist-release', f)).isFile()).sort();
+            const byName = new Map(rel.assets.map(a => [a.name, a]));
+            const rows = [];
+
+            for (const fileName of localFiles) {
+              const full = path.join('dist-release', fileName);
+              const buf = fs.readFileSync(full);
+              const localSha = crypto.createHash('sha256').update(buf).digest('hex');
+              const uploaded = byName.get(fileName);
+              if (!uploaded) {
+                throw new Error('Uploaded draft release is missing expected asset: ' + fileName);
+              }
+              if (uploaded.size !== buf.length) {
+                throw new Error('Size mismatch for ' + fileName + ': local=' + buf.length + ' uploaded=' + uploaded.size);
+              }
+              if (uploaded.digest && uploaded.digest.startsWith('sha256:') && uploaded.digest.slice(7).toLowerCase() !== localSha) {
+                throw new Error('SHA-256 digest mismatch for ' + fileName + ': local=' + localSha + ' uploaded=' + uploaded.digest);
+              }
+              rows.push('| ' + fileName + ' | ' + buf.length + ' bytes | \`' + localSha + '\` | Verified |');
+            }
+
+            const summary = [
+              '### Draft Release Asset Verification (' + tag + ')',
+              '',
+              '- Draft status: **true** (not published)',
+              '- Release URL: ' + rel.url,
+              '',
+              '| Asset | Size | SHA-256 | Status |',
+              '| --- | ---: | --- | --- |',
+              ...rows,
+            ].join('\n') + '\n';
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+            }
+            console.log(summary);
+          "
