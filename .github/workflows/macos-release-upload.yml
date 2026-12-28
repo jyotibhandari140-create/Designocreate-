@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'GitHub Release tag to attach macOS DMGs to (e.g., v1.2.0)'
+        description: 'GitHub Release tag to attach macOS DMGs to (e.g., v1.2.1)'
         required: true
         type: string
-        default: 'v1.2.0'
+        default: 'v1.2.1'
 
 permissions:
   contents: read

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { ASPECT_RATIO_PRESETS, type AspectRatio } from '../engine/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { APP_VERSION } from '../services/updateManager';
+import { getInstalledAppVersion } from '../services/updateManager';
 import { BrandMark } from './BrandMark';
 import { TabletKeyboardPopover } from './TabletKeyboardPopover';
 import type { TabletKeyboardPreference } from '../shortcuts/deviceKeyboard';
@@ -49,6 +49,7 @@ interface TopBarProps {
   onOpenShortcuts: () => void;
   onOpenExport: () => void;
   onOpenUpdates?: () => void;
+  updateAvailableDot?: boolean;
   onOpenSoundScript?: () => void;
   onOpenSceneManager?: () => void;
   onOpenThumbnail?: () => void;
@@ -63,6 +64,7 @@ interface TopBarProps {
   tabletKeyboardPreference?: TabletKeyboardPreference;
   physicalKeyboardDetected?: boolean;
   onChangeTabletKeyboardPreference?: (next: TabletKeyboardPreference) => void;
+  appVersion?: string;
 }
 
 const RATIOS: AspectRatio[] = ['16:9', '9:16', '1:1'];
@@ -87,6 +89,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenShortcuts,
   onOpenExport,
   onOpenUpdates,
+  updateAvailableDot = false,
   onOpenSoundScript,
   onOpenSceneManager,
   onOpenThumbnail,
@@ -101,7 +104,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   tabletKeyboardPreference = 'auto',
   physicalKeyboardDetected = false,
   onChangeTabletKeyboardPreference,
+  appVersion,
 }) => {
+  const displayVersion = appVersion ?? getInstalledAppVersion();
   const tip = (label: string, id: string) => (getTooltip ? getTooltip(label, id) : label);
   const { isInstallable, isInstalled, install } = usePWAInstall();
 
@@ -470,12 +475,23 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 type="button"
                 onClick={onOpenUpdates}
+                data-testid="topbar-updates-btn"
                 aria-label="Software updates and version"
-                title={`Software Updates & Version v${APP_VERSION}`}
-                className="h-8 px-2 rounded-lg text-[11px] font-medium text-[#93A3BD] hover:text-[#23E2B8] bg-[#121A2B] border border-[#23314C] hover:bg-[#182338] inline-flex items-center gap-1 transition-colors shrink-0"
+                title={
+                  updateAvailableDot
+                    ? `Software Updates (v${displayVersion}) — Update available`
+                    : `Software Updates & Version v${displayVersion}`
+                }
+                className="relative h-8 px-2 rounded-lg text-[11px] font-medium text-[#93A3BD] hover:text-[#23E2B8] bg-[#121A2B] border border-[#23314C] hover:bg-[#182338] inline-flex items-center gap-1 transition-colors shrink-0"
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-[#23E2B8]" />
-                <span className="hidden 2xl:inline font-mono text-[10px]">v{APP_VERSION}</span>
+                <span className="hidden 2xl:inline font-mono text-[10px]">v{displayVersion}</span>
+                {updateAvailableDot && (
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-[#23E2B8] shrink-0"
+                  />
+                )}
               </button>
             )}
 

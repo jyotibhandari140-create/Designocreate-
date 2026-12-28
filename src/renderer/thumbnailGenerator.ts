@@ -16,6 +16,8 @@ interface CacheEntry {
 }
 
 const MAX_CACHE_ENTRIES = 96;
+const MAX_IMAGE_CACHE_ENTRIES = 48;
+const MAX_FAILED_CACHE_ENTRIES = 64;
 const thumbnailCache = new Map<string, CacheEntry>();
 const imageCache = new Map<string, HTMLImageElement>();
 const imageLoading = new Set<string>();
@@ -47,7 +49,12 @@ export function getThumbnailDimensions(aspectRatio: AspectRatio): { width: numbe
 function getOrLoadImage(src: string, onReady?: () => void): HTMLImageElement | null {
   if (typeof Image === 'undefined' || !src) return null;
   const cached = imageCache.get(src);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh LRU position
+    imageCache.delete(src);
+    imageCache.set(src, cached);
+    return cached;
+  }
   if (imageLoading.has(src) || imageFailed.has(src)) return null;
   imageLoading.add(src);
   const img = new Image();
@@ -55,11 +62,21 @@ function getOrLoadImage(src: string, onReady?: () => void): HTMLImageElement | n
   img.onload = () => {
     imageLoading.delete(src);
     imageCache.set(src, img);
+    while (imageCache.size > MAX_IMAGE_CACHE_ENTRIES) {
+      const oldestKey = imageCache.keys().next().value;
+      if (!oldestKey) break;
+      imageCache.delete(oldestKey);
+    }
     onReady?.();
   };
   img.onerror = () => {
     imageLoading.delete(src);
     imageFailed.add(src);
+    while (imageFailed.size > MAX_FAILED_CACHE_ENTRIES) {
+      const oldestKey = imageFailed.values().next().value;
+      if (!oldestKey) break;
+      imageFailed.delete(oldestKey);
+    }
   };
   img.src = src;
   return null;

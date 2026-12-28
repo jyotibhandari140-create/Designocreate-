@@ -15,6 +15,8 @@ import {
   CHARACTER_LIBRARY,
   filterCharacters,
   findMatchingCharacterAsset,
+  mergeCharacterAssets,
+  resolveCharacterDefaultPath,
   type CharacterLibraryEntry,
 } from '../engine/characters';
 import type { ProjectAsset, StickmanLayer } from '../engine/types';
@@ -33,6 +35,8 @@ export interface AddCharacterPayload {
 interface PeoplePanelProps {
   stickmanLayers: StickmanLayer[];
   assets?: readonly ProjectAsset[];
+  sharedAssets?: readonly ProjectAsset[];
+  loadingError?: string | null;
   selectedLayerId: string | null;
   onClose?: () => void;
   onStartCreateSketch: (photo?: {
@@ -44,6 +48,7 @@ interface PeoplePanelProps {
   onAddBlankStickman: () => void;
   onAddCharacterToShot?: (payload: AddCharacterPayload) => void;
   onAttachCharacterFiles?: (files: File[], targetEntry?: CharacterLibraryEntry) => void;
+  onImportCharacterJson?: (file: File) => void;
   onSelectLayer: (layerId: string) => void;
   onEditLayerJoints: (layerId: string) => void;
   hideHeader?: boolean;
@@ -52,12 +57,15 @@ interface PeoplePanelProps {
 export const PeoplePanel: React.FC<PeoplePanelProps> = ({
   stickmanLayers,
   assets = [],
+  sharedAssets = [],
+  loadingError = null,
   selectedLayerId,
   onClose,
   onStartCreateSketch,
   onAddBlankStickman,
   onAddCharacterToShot,
   onAttachCharacterFiles,
+  onImportCharacterJson,
   onSelectLayer,
   onEditLayerJoints,
   hideHeader = false,
@@ -72,6 +80,12 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
   const sketchFileInputRef = useRef<HTMLInputElement>(null);
   const charImportInputRef = useRef<HTMLInputElement>(null);
   const singleAttachInputRef = useRef<HTMLInputElement>(null);
+  const jsonImportInputRef = useRef<HTMLInputElement>(null);
+
+  const combinedAssets = useMemo(
+    () => mergeCharacterAssets(sharedAssets, assets, { preferIncoming: true }),
+    [sharedAssets, assets],
+  );
 
   const filteredCharacters = useMemo(
     () => filterCharacters(CHARACTER_LIBRARY, searchQuery),
@@ -79,15 +93,26 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
   );
 
   const resolveCharacter = (entry: CharacterLibraryEntry) => {
-    const matchedAsset = findMatchingCharacterAsset(entry, assets);
-    if (matchedAsset) {
+    const projectAsset = findMatchingCharacterAsset(entry, assets);
+    if (projectAsset) {
       return {
         available: true,
         sourceType: 'uploaded' as const,
-        src: matchedAsset.src,
-        width: matchedAsset.width || 600,
-        height: matchedAsset.height || 800,
-        assetId: matchedAsset.id,
+        src: projectAsset.src,
+        width: projectAsset.width || 600,
+        height: projectAsset.height || 800,
+        assetId: projectAsset.id,
+      };
+    }
+    const libraryAsset = findMatchingCharacterAsset(entry, combinedAssets);
+    if (libraryAsset) {
+      return {
+        available: true,
+        sourceType: 'library' as const,
+        src: libraryAsset.src,
+        width: libraryAsset.width || 600,
+        height: libraryAsset.height || 800,
+        assetId: libraryAsset.id,
       };
     }
     const status = staticAvailable[entry.id];
@@ -95,7 +120,7 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
     return {
       available: status === true,
       sourceType: status === true ? ('static' as const) : ('missing' as const),
-      src: entry.defaultPath,
+      src: resolveCharacterDefaultPath(entry),
       width: dims?.w || 600,
       height: dims?.h || 800,
       assetId: undefined,
@@ -241,6 +266,20 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
           e.target.value = '';
         }}
       />
+      <input
+        ref={jsonImportInputRef}
+        data-testid="character-import-json-input"
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file && onImportCharacterJson) {
+            onImportCharacterJson(file);
+          }
+          e.target.value = '';
+        }}
+      />
 
       {/* TAB 1: Character Library + Editable 2D Rigs */}
       {activeTab === 'character' && (
@@ -264,23 +303,47 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 text-[10px]">
+            <div className="flex items-center justify-between gap-2 text-[10px] flex-wrap">
               <span className="text-[#93A3BD]">
                 <span className="font-semibold text-[#EEF2F7]">{availableCount}</span> /{' '}
                 {CHARACTER_LIBRARY.length} 2D images loaded
               </span>
-              {onAttachCharacterFiles && (
-                <button
-                  type="button"
-                  data-testid="character-import-files-btn"
-                  onClick={() => charImportInputRef.current?.click()}
-                  className="h-6 px-2 rounded border border-[#23314C] bg-[#141E33] hover:bg-[#1C2A45] text-[#23E2B8] font-semibold inline-flex items-center gap-1"
-                >
-                  <Upload className="w-3 h-3" />
-                  Import JPGs
-                </button>
-              )}
+              <div className="flex items-center gap-1">
+                {onAttachCharacterFiles && (
+                  <button
+                    type="button"
+                    data-testid="character-import-files-btn"
+                    onClick={() => charImportInputRef.current?.click()}
+                    className="h-6 px-2 rounded border border-[#23314C] bg-[#141E33] hover:bg-[#1C2A45] text-[#23E2B8] font-semibold inline-flex items-center gap-1"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Import JPGs
+                  </button>
+                )}
+                {onImportCharacterJson && (
+                  <button
+                    type="button"
+                    data-testid="character-import-json-btn"
+                    onClick={() => jsonImportInputRef.current?.click()}
+                    title="Optional: import a character pack or project JSON backup"
+                    className="h-6 px-2 rounded border border-[#23314C] bg-[#0E1422] hover:bg-[#182338] text-[#93A3BD] hover:text-[#EEF2F7] font-medium inline-flex items-center gap-1"
+                  >
+                    JSON
+                  </button>
+                )}
+              </div>
             </div>
+
+            {loadingError && (
+              <div
+                role="alert"
+                data-testid="people-error-banner"
+                className="rounded-lg border border-[#F59E22]/50 bg-[#F59E22]/10 px-2.5 py-2 text-[10px] text-[#FDE68A] flex items-start gap-1.5 leading-snug"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-[#F59E22] shrink-0 mt-0.5" />
+                <span>{loadingError}</span>
+              </div>
+            )}
           </div>
 
           {/* Selected Character Preview Card */}
@@ -318,8 +381,8 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
                 </div>
                 <div className="text-[10px] text-[#93A3BD] leading-snug">
                   {selectedResolved.available
-                    ? 'Flat 2D image layer — supports move, rotate, scale, depth & keyframes.'
-                    : `Missing asset file. Place it at /assets/characters/${selectedEntry.filename} or attach it locally.`}
+                    ? 'Flat 2D image layer — saved locally across all projects.'
+                    : 'No local image stored for this character yet. Upload an image file to save it across all projects.'}
                 </div>
               </div>
             </div>
@@ -399,7 +462,7 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
                         className="w-full text-left block"
                       >
                         <div className="relative h-20 bg-[#060910] flex items-center justify-center overflow-hidden border-b border-[#1E2B44]">
-                          {info.sourceType === 'uploaded' || info.sourceType === 'static' ? (
+                          {info.sourceType === 'uploaded' || info.sourceType === 'library' || info.sourceType === 'static' ? (
                             <img
                               src={info.src}
                               alt={entry.name}
@@ -409,7 +472,7 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
                             <>
                               {probeStatic && (
                                 <img
-                                  src={entry.defaultPath}
+                                  src={resolveCharacterDefaultPath(entry)}
                                   alt=""
                                   aria-hidden="true"
                                   className="hidden"
@@ -497,9 +560,8 @@ export const PeoplePanel: React.FC<PeoplePanelProps> = ({
             <div className="rounded-lg border border-[#1E2B44] bg-[#0B101C] p-2.5 flex items-start gap-2 text-[10px] text-[#93A3BD]">
               <Info className="w-3.5 h-3.5 text-[#F59E22] shrink-0 mt-0.5" />
               <div className="leading-relaxed">
-                Character thumbnails are flat <strong className="text-[#CBD5E1]">2D images</strong>{' '}
-                (not rigged 3D models). Missing <span className="font-mono">.jpg</span> files are
-                not fabricated — attach your real artwork files to add them to the shot.
+                Character artwork is stored locally in your app library and persists across
+                projects. JSON import is completely optional for restoring backups.
               </div>
             </div>
           </section>

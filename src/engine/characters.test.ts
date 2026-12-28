@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CHARACTER_LIBRARY,
+  extractCharacterAssetsFromProjects,
   filterCharacters,
   findMatchingCharacterAsset,
+  isImageAssetRecord,
   matchFilenameToCharacter,
+  mergeCharacterAssets,
+  parseCharacterLibraryJson,
 } from './characters';
 import type { ProjectAsset } from './types';
 
@@ -87,4 +91,129 @@ test('matchFilenameToCharacter and findMatchingCharacterAsset match real uploads
   assert.equal(findMatchingCharacterAsset(echo, assets)?.id, 'a1');
   const nil = CHARACTER_LIBRARY.find((c) => c.name === 'Nil')!;
   assert.equal(findMatchingCharacterAsset(nil, assets), null);
+});
+
+test('findMatchingCharacterAsset safely handles legacy assets missing mimeType, folder paths, and copy suffixes', () => {
+  const nil = CHARACTER_LIBRARY.find((c) => c.id === 'sh-nil')!;
+  const legacyAssets = [
+    {
+      id: 'legacy-1',
+      name: 'characters/shadow-char-sh-nil (1).png',
+      mimeType: undefined as unknown as string,
+      src: 'data:image/png;base64,iVBORw0KGgo=',
+      width: 400,
+      height: 600,
+      source: 'upload' as const,
+      createdAt: 1,
+    },
+    {
+      id: 'broken-empty',
+      name: 'shadow-char-sh-reed.jpg',
+      mimeType: 'image/jpeg',
+      src: '',
+      width: 0,
+      height: 0,
+      source: 'upload' as const,
+      createdAt: 2,
+    },
+  ];
+  assert.equal(isImageAssetRecord(legacyAssets[0]), true);
+  assert.equal(isImageAssetRecord(legacyAssets[1]), false);
+  assert.equal(findMatchingCharacterAsset(nil, legacyAssets)?.id, 'legacy-1');
+  const reed = CHARACTER_LIBRARY.find((c) => c.id === 'sh-reed')!;
+  assert.equal(findMatchingCharacterAsset(reed, legacyAssets), null);
+});
+
+test('extractCharacterAssetsFromProjects recovers all 18 v1.2.0 character images read-only without mutating projects', () => {
+  const full18Assets: ProjectAsset[] = CHARACTER_LIBRARY.map((entry, idx) => ({
+    id: `old-asset-${idx}`,
+    name: entry.filename,
+    mimeType: idx % 2 === 0 ? 'image/jpeg' : (undefined as unknown as string),
+    src: `data:image/jpeg;base64,CHAR_${idx}`,
+    width: 600,
+    height: 800,
+    source: 'upload',
+    createdAt: 100 + idx,
+  }));
+  const v120Project = {
+    id: 'proj-v120',
+    updatedAt: 5000,
+    assets: full18Assets,
+    layers: [],
+  };
+  const recovered = extractCharacterAssetsFromProjects([v120Project]);
+  assert.equal(recovered.length, 18);
+  assert.equal(v120Project.assets.length, 18);
+  for (const entry of CHARACTER_LIBRARY) {
+    assert.ok(findMatchingCharacterAsset(entry, recovered), `Missing recovered ${entry.name}`);
+  }
+});
+
+test('mergeCharacterAssets preserves existing images when merging non-destructively', () => {
+  const existing: ProjectAsset[] = [
+    {
+      id: 'keep-nil',
+      name: 'shadow-char-sh-nil.jpg',
+      mimeType: 'image/jpeg',
+      src: 'data:image/jpeg;base64,NIL_ORIGINAL',
+      width: 600,
+      height: 800,
+      source: 'upload',
+      createdAt: 1,
+    },
+  ];
+  const incoming: ProjectAsset[] = [
+    {
+      id: 'dup-nil',
+      name: 'shadow-char-sh-nil.jpg',
+      mimeType: 'image/jpeg',
+      src: 'data:image/jpeg;base64,NIL_OLDER',
+      width: 600,
+      height: 800,
+      source: 'upload',
+      createdAt: 2,
+    },
+    {
+      id: 'add-reed',
+      name: 'shadow-char-sh-reed.jpg',
+      mimeType: 'image/jpeg',
+      src: 'data:image/jpeg;base64,REED',
+      width: 600,
+      height: 800,
+      source: 'upload',
+      createdAt: 3,
+    },
+  ];
+  const merged = mergeCharacterAssets(existing, incoming, { preferIncoming: false });
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].src, 'data:image/jpeg;base64,NIL_ORIGINAL');
+  assert.equal(merged[1].src, 'data:image/jpeg;base64,REED');
+});
+
+test('parseCharacterLibraryJson supports optional project/pack JSON import and rejects invalid data clearly', () => {
+  assert.equal(parseCharacterLibraryJson('').ok, false);
+  assert.equal(parseCharacterLibraryJson('{not-json').ok, false);
+  assert.equal(parseCharacterLibraryJson('{"foo":"bar"}').ok, false);
+
+  const unsafe = parseCharacterLibraryJson(
+    JSON.stringify({
+      characters: [{ id: 'sh-nil', src: 'javascript:alert(1)' }],
+    }),
+  );
+  assert.equal(unsafe.ok, false);
+
+  const valid = parseCharacterLibraryJson(
+    JSON.stringify({
+      characters: [
+        { name: 'Nil', dataUrl: 'data:image/png;base64,NIL_DATA' },
+        { filename: 'shadow-char-sh-reed.jpg', src: 'data:image/jpeg;base64,REED_DATA' },
+      ],
+    }),
+  );
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.assets.length, 2);
+    assert.equal(valid.assets[0].name, 'shadow-char-sh-nil.jpg');
+    assert.equal(valid.assets[1].name, 'shadow-char-sh-reed.jpg');
+  }
 });

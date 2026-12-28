@@ -18,10 +18,10 @@ import {
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useScrollReveal } from '../hooks/useScrollReveal';
 import {
-  APP_VERSION,
   checkLatestGitHubRelease,
   detectClientPlatform,
   formatBytes,
+  getInstalledAppVersion,
   GITHUB_RELEASES_URL,
   GITHUB_REPO,
   GITHUB_REPO_URL,
@@ -112,6 +112,7 @@ const CAPABILITY_ITEMS = [
 
 export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp }) => {
   const detectedPlatform = detectClientPlatform();
+  const installedVersion = getInstalledAppVersion();
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const [release, setRelease] = useState<ReleaseCheckResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -121,14 +122,14 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
 
   const loadRelease = async () => {
     setLoading(true);
-    const result = await checkLatestGitHubRelease(APP_VERSION);
+    const result = await checkLatestGitHubRelease(installedVersion);
     setRelease(result);
     setLoading(false);
   };
 
   useEffect(() => {
     let active = true;
-    checkLatestGitHubRelease(APP_VERSION).then((result) => {
+    checkLatestGitHubRelease(installedVersion).then((result) => {
       if (!active) return;
       setRelease(result);
       setLoading(false);
@@ -254,7 +255,7 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
 
         <div className="relative max-w-6xl mx-auto px-5 md:px-10 pt-12 pb-14 md:pt-16 md:pb-16 text-center flex flex-col items-center">
           <div className="dc-fade-up text-xs font-mono text-[#93A3BD] flex flex-wrap items-center justify-center gap-2">
-            <span>Version {APP_VERSION}</span>
+            <span>Version {installedVersion}</span>
             <span aria-hidden="true">·</span>
             <span>{GITHUB_REPO}</span>
           </div>
@@ -420,7 +421,7 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
                   <span>
                     Latest Release:{' '}
                     <span className="font-mono text-[#EEF2F7]">
-                      {release?.tagName ?? `v${APP_VERSION}`}
+                      {release?.tagName ?? `v${installedVersion}`}
                     </span>
                   </span>
                 </>
@@ -617,7 +618,7 @@ export const DownloadWebsite: React.FC<DownloadWebsiteProps> = ({ onLaunchApp })
             <BrandMark size={20} />
             <span className="font-display font-medium text-[#EEF2F7]">Designocreate</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">v{APP_VERSION}</span>
+            <span className="font-mono">v{installedVersion}</span>
           </div>
           <div className="flex items-center gap-5">
             <button

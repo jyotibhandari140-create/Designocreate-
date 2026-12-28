@@ -114,6 +114,9 @@ interface LeftResourceSidebarProps {
   onAddBlankStickman: () => void;
   onAddCharacterToShot: (payload: AddCharacterPayload) => void;
   onAttachCharacterFiles: (files: File[], targetEntry?: CharacterLibraryEntry) => void;
+  sharedCharacterAssets?: readonly ProjectAsset[];
+  characterLibraryError?: string | null;
+  onImportCharacterJson?: (file: File) => void;
   onEditStickmanLayerJoints: (layerId: string) => void;
   onApplyEffectPreset: (effects: Partial<LayerEffects>) => void;
   onApplyCameraMove: (moveId: CameraMoveId, options?: ApplyCameraMoveOptions) => void;
@@ -177,6 +180,9 @@ export const LeftResourceSidebar: React.FC<LeftResourceSidebarProps> = ({
   onAddBlankStickman,
   onAddCharacterToShot,
   onAttachCharacterFiles,
+  sharedCharacterAssets,
+  characterLibraryError,
+  onImportCharacterJson,
   onEditStickmanLayerJoints,
   onApplyEffectPreset,
   onApplyCameraMove,
@@ -418,12 +424,15 @@ export const LeftResourceSidebar: React.FC<LeftResourceSidebarProps> = ({
             <PeoplePanel
               stickmanLayers={layers.filter((l): l is Extract<Layer, { type: 'stickman' }> => l.type === 'stickman')}
               assets={assets}
+              sharedAssets={sharedCharacterAssets}
+              loadingError={characterLibraryError}
               selectedLayerId={selectedLayerId}
               onClose={() => onSelectSection(null)}
               onStartCreateSketch={onStartCreateSketch}
               onAddBlankStickman={onAddBlankStickman}
               onAddCharacterToShot={onAddCharacterToShot}
               onAttachCharacterFiles={onAttachCharacterFiles}
+              onImportCharacterJson={onImportCharacterJson}
               onSelectLayer={(id) => onSelectLayer(id)}
               onEditLayerJoints={onEditStickmanLayerJoints}
             />

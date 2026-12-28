@@ -8,10 +8,11 @@ import {
   ShieldAlert,
   Sparkles,
 } from 'lucide-react';
-import { APP_VERSION, GITHUB_REPO_URL } from '../services/updateManager';
+import { getInstalledAppVersion, GITHUB_REPO_URL } from '../services/updateManager';
 import { BrandMark } from './BrandMark';
 
 export const UnsupportedMobileScreen: React.FC = () => {
+  const installedVersion = getInstalledAppVersion();
   const [copied, setCopied] = useState(false);
 
   const handleCopyLink = () => {
@@ -50,7 +51,7 @@ export const UnsupportedMobileScreen: React.FC = () => {
             <span className="font-display font-semibold text-lg text-[#EEF2F7] tracking-tight">
               Designocreate
             </span>
-            <span className="ml-2 font-mono text-xs text-[#64748B]">v{APP_VERSION}</span>
+            <span className="ml-2 font-mono text-xs text-[#64748B]">v{installedVersion}</span>
           </div>
         </div>
 

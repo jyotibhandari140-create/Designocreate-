@@ -25,6 +25,7 @@ import {
 } from '../engine/projectMeta';
 import type { AspectRatio, ResolutionPreset } from '../engine/types';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { getInstalledAppVersion } from '../services/updateManager';
 import type { ProjectSummary } from '../storage/indexedDb';
 import { BrandMark } from './BrandMark';
 import { NewProjectModal } from './NewProjectModal';
@@ -52,6 +53,7 @@ interface HomeScreenProps {
   tabletKeyboardPreference?: TabletKeyboardPreference;
   physicalKeyboardDetected?: boolean;
   onChangeTabletKeyboardPreference?: (next: TabletKeyboardPreference) => void;
+  appVersion?: string;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -71,7 +73,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   tabletKeyboardPreference = 'auto',
   physicalKeyboardDetected = false,
   onChangeTabletKeyboardPreference,
+  appVersion,
 }) => {
+  const displayVersion = appVersion ?? getInstalledAppVersion();
   const [showNewModal, setShowNewModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSortOption>('updated');
@@ -211,11 +215,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               data-testid="home-updates-btn"
               onClick={onOpenUpdates}
               aria-label="Software updates and version"
-              title="Software Updates v1.0.0"
+              title={`Software Updates v${displayVersion}`}
               className="h-9 px-2.5 rounded-lg bg-[#11192A]/90 hover:bg-[#182338] border border-[#23314C] text-xs font-medium text-[#93A3BD] hover:text-[#23E2B8] inline-flex items-center gap-1.5 transition-colors"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-[#23E2B8]" />
-              <span className="hidden md:inline font-mono text-[11px]">v1.0.0</span>
+              <span className="hidden md:inline font-mono text-[11px]">v{displayVersion}</span>
             </button>
           )}
           {!isInstalled && isInstallable && (

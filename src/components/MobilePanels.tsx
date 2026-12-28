@@ -272,6 +272,9 @@ interface MobilePanelsProps {
   onAddBlankStickman?: () => void;
   onAddCharacterToShot?: (payload: AddCharacterPayload) => void;
   onAttachCharacterFiles?: (files: File[], targetEntry?: CharacterLibraryEntry) => void;
+  sharedCharacterAssets?: readonly ProjectAsset[];
+  characterLibraryError?: string | null;
+  onImportCharacterJson?: (file: File) => void;
   onEditStickmanLayerJoints?: (layerId: string) => void;
   onApplyAction?: (
     layerId: string,
@@ -422,6 +425,9 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onAddBlankStickman,
     onAddCharacterToShot,
     onAttachCharacterFiles,
+    sharedCharacterAssets,
+    characterLibraryError,
+    onImportCharacterJson,
     onEditStickmanLayerJoints,
     onApplyAction,
     onReverseLayerKeyframes,
@@ -1107,6 +1113,8 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     hideHeader
                     stickmanLayers={layers.filter((l): l is StickmanLayer => l.type === 'stickman')}
                     assets={assets}
+                    sharedAssets={sharedCharacterAssets}
+                    loadingError={characterLibraryError}
                     selectedLayerId={selectedLayerId}
                     onStartCreateSketch={(photo) => {
                       onSelectPanel(null);
@@ -1121,6 +1129,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                       onSelectPanel(null);
                     }}
                     onAttachCharacterFiles={onAttachCharacterFiles}
+                    onImportCharacterJson={onImportCharacterJson}
                     onSelectLayer={(id) => {
                       onSelectLayer(id);
                       onSelectPanel('properties');

@@ -103,7 +103,10 @@ export const VoicePanel: React.FC<VoicePanelProps> = ({
         const fullBlob = new Blob(chunksRef.current, { type: mimeType });
         setLastBlob(fullBlob);
         const url = URL.createObjectURL(fullBlob);
-        setRecordedPreviewUrl(url);
+        setRecordedPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
       };
 
       recorder.start(100);
@@ -132,8 +135,11 @@ export const VoicePanel: React.FC<VoicePanelProps> = ({
     if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
       audioContextRef.current.close().catch(() => {});
     }
+    audioContextRef.current = null;
+    analyserRef.current = null;
     if (timerRef.current) {
       clearInterval(timerRef.current);
+      timerRef.current = null;
     }
     setIsRecording(false);
     setMicLevel(0);
@@ -148,24 +154,39 @@ export const VoicePanel: React.FC<VoicePanelProps> = ({
       second: '2-digit',
     })}`;
     onAddRecordedAudioLayer(lastBlob, dur, clipName);
-    setRecordedPreviewUrl(null);
+    setRecordedPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     setLastBlob(null);
     setRecordDuration(0);
   };
 
   const handleDiscardRecording = () => {
-    if (recordedPreviewUrl) {
-      URL.revokeObjectURL(recordedPreviewUrl);
-    }
-    setRecordedPreviewUrl(null);
+    setRecordedPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     setLastBlob(null);
     setRecordDuration(0);
   };
 
   useEffect(() => {
     return () => {
+      if (recordedPreviewUrl) {
+        URL.revokeObjectURL(recordedPreviewUrl);
+      }
+    };
+  }, [recordedPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
+        audioContextRef.current.close().catch(() => {});
+      }
+      analyserRef.current = null;
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }

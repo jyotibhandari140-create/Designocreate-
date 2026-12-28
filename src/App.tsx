@@ -159,8 +159,10 @@ import {
   duplicateProjectInDb,
   listProjectsFromDb,
   loadProjectFromDb,
+  loadSharedCharacterAssets,
   renameProjectInDb,
   saveProjectToDb,
+  saveSharedCharacterAssets,
   type ProjectSummary,
 } from './storage/indexedDb';
 import { CropModal } from './components/CropModal';
@@ -194,7 +196,9 @@ import { ThumbnailStudioModal } from './components/ThumbnailStudioModal';
 import { type TimelineMenuAction } from './components/TimelineContextMenu';
 import { TimelinePanel, type TimelinePanelHandle } from './components/TimelinePanel';
 import { TopBar } from './components/TopBar';
+import { UpdateNotification } from './components/UpdateNotification';
 import { UpdateSettingsModal } from './components/UpdateSettingsModal';
+import { useAutoUpdater } from './hooks/useAutoUpdater';
 import { alignLayers, computeLayerBoundingBox, getStageWorldBounds, type AlignAction } from './engine/alignMath';
 import { type MotionRecipe } from './engine/recipes';
 import { DESIGN_OBJECTS_CATALOG, objectSvgToDataUrl, type DesignObjectItem } from './engine/objectsCatalog';
@@ -208,7 +212,11 @@ import {
 import { hasPoseChanged, renderWarpedPhotoDataUrl } from './engine/photoWarp';
 import type { ImageLayer, StickmanLayer, StickmanPose } from './engine/types';
 import { type AddCharacterPayload } from './components/PeoplePanel';
-import { matchFilenameToCharacter, type CharacterLibraryEntry } from './engine/characters';
+import {
+  matchFilenameToCharacter,
+  parseCharacterLibraryJson,
+  type CharacterLibraryEntry,
+} from './engine/characters';
 import {
   PersonSketchModal,
   type PersonSketchCommitPayload,
@@ -235,6 +243,8 @@ export default function App() {
     return 'home';
   });
   const [projectsLoading, setProjectsLoading] = useState(true);
+  const [sharedCharacterAssets, setSharedCharacterAssets] = useState<ProjectAsset[]>([]);
+  const [characterLibraryError, setCharacterLibraryError] = useState<string | null>(null);
   const [returningHome, setReturningHome] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<LeftSidebarSectionId | null>(() =>
     typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'media' : null,
@@ -402,13 +412,19 @@ export default function App() {
     [],
   );
 
-  // Load real saved projects from IndexedDB on startup (stay on Home Screen)
+  // Load real saved projects & shared People character library from IndexedDB on startup
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const list = await listProjectsFromDb();
-        if (active) setSavedProjects(list);
+        const [list, charLib] = await Promise.all([
+          listProjectsFromDb(),
+          loadSharedCharacterAssets(),
+        ]);
+        if (!active) return;
+        setSavedProjects(list);
+        setSharedCharacterAssets(charLib.assets);
+        setCharacterLibraryError(charLib.ok ? null : charLib.error);
       } catch {
         // IndexedDB unavailable (private mode); operate cleanly in memory
       } finally {
@@ -3805,7 +3821,8 @@ export default function App() {
     const worldW = Math.min(8.5, Math.max(1.8, worldH * aspect));
     const layerId = createId('img');
     const resolvedAssetId = assetId ?? createId('asset');
-    const newAsset: ProjectAsset | null = assetId
+    const existsInProject = Boolean(assetId && project.assets.some((a) => a.id === assetId));
+    const newAsset: ProjectAsset | null = existsInProject
       ? null
       : {
           id: resolvedAssetId,
@@ -3905,19 +3922,64 @@ export default function App() {
         return;
       }
       const replacedNames = new Set(valid.map((v) => v.asset.name.toLowerCase()));
+      const newAssets = valid.map((v) => v.asset);
       commitProject((p) => ({
         ...p,
         assets: [
           ...p.assets.filter((a) => !replacedNames.has(a.name.trim().toLowerCase())),
-          ...valid.map((v) => v.asset),
+          ...newAssets,
         ],
       }));
+      void saveSharedCharacterAssets(newAssets)
+        .then((merged) => {
+          setSharedCharacterAssets(merged);
+          setCharacterLibraryError(null);
+        })
+        .catch(() => {
+          setCharacterLibraryError('Could not save character artwork to the shared local library.');
+        });
       showToast(
         valid.length === 1
           ? `Attached artwork for ${valid[0].entryName}`
           : `Attached artwork for ${valid.length} characters`,
       );
     });
+  };
+
+  const handleImportCharacterJson = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const parsed = parseCharacterLibraryJson(text);
+      if (!parsed.ok) {
+        setCharacterLibraryError(parsed.error);
+        showToast(parsed.error);
+        return;
+      }
+      setCharacterLibraryError(null);
+      const replacedNames = new Set(parsed.assets.map((a) => a.name.toLowerCase()));
+      commitProject((p) => ({
+        ...p,
+        assets: [
+          ...p.assets.filter((a) => !replacedNames.has(a.name.trim().toLowerCase())),
+          ...parsed.assets,
+        ],
+      }));
+      void saveSharedCharacterAssets(parsed.assets)
+        .then((merged) => {
+          setSharedCharacterAssets(merged);
+        })
+        .catch(() => {
+          setCharacterLibraryError('Imported characters for this session, but could not persist to IndexedDB.');
+        });
+      showToast(`Imported ${parsed.assets.length} character image(s) from JSON`);
+    };
+    reader.onerror = () => {
+      const msg = 'Unable to read the selected JSON file.';
+      setCharacterLibraryError(msg);
+      showToast(msg);
+    };
+    reader.readAsText(file);
   };
 
   const handleCommitPersonSketch = (payload: PersonSketchCommitPayload) => {
@@ -4454,6 +4516,30 @@ export default function App() {
 
   const isMobileRestricted = useMemo(() => isUnsupportedMobileDevice(), []);
 
+  const autoUpdater = useAutoUpdater({
+    activeProject: project,
+    isInEditor: activeView === 'editor',
+    hasUnsavedChanges: saveState !== 'saved',
+    onAfterSaveFlushed: () => {
+      setSaveState('saved');
+    },
+    onAfterRestore: async () => {
+      try {
+        const list = await listProjectsFromDb();
+        setSavedProjects(list);
+        if (activeView === 'editor') {
+          const refreshed = await loadProjectFromDb(projectRef.current.id);
+          if (refreshed) {
+            setHistory(createHistory(refreshed));
+            setSaveState('saved');
+          }
+        }
+      } catch {
+        // Keep current memory state safely
+      }
+    },
+  });
+
   if (isMobileRestricted) {
     return <UnsupportedMobileScreen />;
   }
@@ -4491,9 +4577,18 @@ export default function App() {
           tabletKeyboardPreference={keyboardCap.tabletPreference}
           physicalKeyboardDetected={keyboardCap.physicalKeyboardDetected}
           onChangeTabletKeyboardPreference={keyboardCap.setTabletPreference}
+          appVersion={autoUpdater.currentVersion}
         />
 
-        {showUpdatesModal && <UpdateSettingsModal onClose={() => setShowUpdatesModal(false)} />}
+        {showUpdatesModal && (
+          <UpdateSettingsModal updater={autoUpdater} onClose={() => setShowUpdatesModal(false)} />
+        )}
+        {!showUpdatesModal && (
+          <UpdateNotification
+            updater={autoUpdater}
+            onOpenSettings={() => setShowUpdatesModal(true)}
+          />
+        )}
 
         {shortcutsModal.open && (
           <KeyboardShortcutsModal
@@ -4560,6 +4655,7 @@ export default function App() {
         }}
         onOpenShortcuts={() => setShortcutsModal({ open: true, tab: 'settings' })}
         onOpenUpdates={() => setShowUpdatesModal(true)}
+        updateAvailableDot={autoUpdater.showNotification || autoUpdater.hasReadyUpdate}
         onOpenSoundScript={() => setSoundScriptOpen(true)}
         onOpenSceneManager={() => setDirectorModalState({ open: true, tab: 'scenes' })}
         onOpenThumbnail={() => setThumbnailOpen(true)}
@@ -4578,6 +4674,7 @@ export default function App() {
         tabletKeyboardPreference={keyboardCap.tabletPreference}
         physicalKeyboardDetected={keyboardCap.physicalKeyboardDetected}
         onChangeTabletKeyboardPreference={keyboardCap.setTabletPreference}
+        appVersion={autoUpdater.currentVersion}
       />
 
       {/* Editor Layout: Resizable Left Sidebar + Stage Preview + Resizable Right Inspector + Resizable Bottom Timeline */}
@@ -4654,6 +4751,9 @@ export default function App() {
             onAddBlankStickman={handleAddBlankStickman}
             onAddCharacterToShot={handleAddCharacterToShot}
             onAttachCharacterFiles={handleAttachCharacterFiles}
+            sharedCharacterAssets={sharedCharacterAssets}
+            characterLibraryError={characterLibraryError}
+            onImportCharacterJson={handleImportCharacterJson}
             onEditStickmanLayerJoints={handleEditStickmanLayerJoints}
             onApplyEffectPreset={handleApplyEffectPresetToSelected}
             onApplyCameraMove={handleApplyCameraMove}
@@ -5141,6 +5241,9 @@ export default function App() {
           onAddBlankStickman={handleAddBlankStickman}
           onAddCharacterToShot={handleAddCharacterToShot}
           onAttachCharacterFiles={handleAttachCharacterFiles}
+          sharedCharacterAssets={sharedCharacterAssets}
+          characterLibraryError={characterLibraryError}
+          onImportCharacterJson={handleImportCharacterJson}
           onEditStickmanLayerJoints={handleEditStickmanLayerJoints}
           onApplyAction={handleApplyAction}
           onReverseLayerKeyframes={handleReverseLayerKeyframes}
@@ -5318,7 +5421,15 @@ export default function App() {
       {showExport && <ExportModal project={project} onClose={() => setShowExport(false)} />}
 
       {/* Software Updates & Version Modal */}
-      {showUpdatesModal && <UpdateSettingsModal onClose={() => setShowUpdatesModal(false)} />}
+      {showUpdatesModal && (
+        <UpdateSettingsModal updater={autoUpdater} onClose={() => setShowUpdatesModal(false)} />
+      )}
+      {!showUpdatesModal && (
+        <UpdateNotification
+          updater={autoUpdater}
+          onOpenSettings={() => setShowUpdatesModal(true)}
+        />
+      )}
 
       {/* Projects & IndexedDB Modal */}
       {showProjects && (

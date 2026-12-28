@@ -34,7 +34,7 @@ jobs:
       - name: Run TypeScript Check & Unit Tests
         run: |
           bun run lint
-          bun x tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts src/services/*.test.ts
+          bun x tsx --test src/engine/*.test.ts src/shortcuts/*.test.ts src/services/*.test.ts src/storage/*.test.ts
 
       - name: Build Relative Web Bundle for Native Packaging
         run: bun run build
@@ -126,12 +126,14 @@ jobs:
           ls -lh release/
           
           if [ "${{ matrix.platform }}" == "macos" ]; then
+            ARM64_COUNT=$(ls -1 release/*arm64*.dmg release/*aarch64*.dmg 2>/dev/null | wc -l)
+            X64_COUNT=$(ls -1 release/*x64*.dmg release/*intel*.dmg release/*x86_64*.dmg 2>/dev/null | wc -l)
             DMG_COUNT=$(ls -1 release/*.dmg 2>/dev/null | wc -l)
-            if [ "$DMG_COUNT" -eq 0 ]; then
-              echo "Error: macOS build finished but no .dmg files found in desktop/release!"
+            if [ "$ARM64_COUNT" -eq 0 ] || [ "$X64_COUNT" -eq 0 ]; then
+              echo "Error: macOS build must produce both ARM64 and x64 .dmg files (found ARM64=$ARM64_COUNT, x64=$X64_COUNT, total=$DMG_COUNT)."
               exit 1
             fi
-            echo "Verified $DMG_COUNT macOS DMG files:"
+            echo "Verified $DMG_COUNT macOS DMG files (ARM64=$ARM64_COUNT, x64=$X64_COUNT):"
             ls -lh release/*.dmg
           fi
         env:
@@ -152,6 +154,11 @@ jobs:
           cp desktop/release/*.AppImage dist-artifact/ 2>/dev/null || true
           echo "Staged installer artifacts for ${{ matrix.platform }}:"
           ls -lh dist-artifact/
+          BINARY_COUNT=$(find dist-artifact -maxdepth 1 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" \) | wc -l)
+          if [ "$BINARY_COUNT" -eq 0 ]; then
+            echo "Error: No installer artifact produced for ${{ matrix.platform }}."
+            exit 1
+          fi
 
       - name: Upload Desktop Installer Artifact
         uses: actions/upload-artifact@v4
@@ -161,130 +168,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build-android:
-    name: Build Android APK
-    needs: verify
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          accept-android-sdk-licenses: false
-          packages: ''
-
-      - name: Accept Android SDK Licenses
-        shell: bash
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -z "$SDK_ROOT" ]; then
-            SDK_ROOT="/usr/local/lib/android/sdk"
-          fi
-          SDKMANAGER=""
-          if command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          elif [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          else
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            echo "Error: sdkmanager not found under $SDK_ROOT"
-            exit 1
-          fi
-          echo "Using sdkmanager at: $SDKMANAGER"
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools"
-          set -o pipefail
-
-      - name: Download Web dist Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: dist
-
-      - name: Resolve Version
-        id: meta
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          else
-            VERSION=$(node -p "require('./package.json').version")
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Install Capacitor Dependencies & Sync Android Project
-        working-directory: android-app
-        run: |
-          bun install
-          bun run prepare-web
-          if [ ! -d "android" ]; then
-            bun x cap add android
-          fi
-          bun x cap sync android
-
-      - name: Build Signed Release or Debug APK
-        id: apk
-        working-directory: android-app/android
-        shell: bash
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          APP_VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          chmod +x gradlew
-          mkdir -p ../../release-apk
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "Building release APK signed with repository keystore secret..."
-            echo "$KEYSTORE_B64" | base64 -d > /tmp/designocreate-release.jks
-            ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file=/tmp/designocreate-release.jks \
-              -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASS"
-            OUT="Designocreate-${APP_VERSION}-release.apk"
-            cp app/build/outputs/apk/release/app-release.apk "../../release-apk/$OUT"
-          else
-            echo "No Android release signing secrets configured; building installable debug-signed APK..."
-            ./gradlew assembleDebug
-            OUT="Designocreate-${APP_VERSION}-debug.apk"
-            cp app/build/outputs/apk/debug/app-debug.apk "../../release-apk/$OUT"
-          fi
-          echo "filename=$OUT" >> "$GITHUB_OUTPUT"
-
-      - name: Remove Temporary Keystore
-        if: always()
-        run: rm -f /tmp/designocreate-release.jks
-
-      - name: Upload Android APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: release-apk/*.apk
-          if-no-files-found: error
-          retention-days: 7
-
   publish-release:
-    name: Publish GitHub Release
-    needs: [verify, build-desktop, build-android]
-    if: always() && needs.verify.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true)
+    name: Create Draft GitHub Release
+    needs: [verify, build-desktop]
+    if: needs.verify.result == 'success' && needs.build-desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -294,33 +181,42 @@ jobs:
 
       - name: Download Desktop Installer Artifacts
         uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
           pattern: desktop-*
           path: dist-release
           merge-multiple: true
 
-      - name: Download Android APK Artifact
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: android-apk
-          path: dist-release
-
-      - name: Flatten Downloaded Artifacts & Verify DMGs
+      - name: Flatten Downloaded Artifacts & Verify All Required Installers
         shell: bash
         run: |
           mkdir -p dist-release
-          find dist-release -mindepth 2 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.apk" \) -exec mv {} dist-release/ \; 2>/dev/null || true
+          find dist-release -mindepth 2 -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" \) -exec mv {} dist-release/ \; 2>/dev/null || true
           echo "=== Collected Release Binaries in dist-release ==="
           ls -lh dist-release/
-          DMG_COUNT=$(ls -1 dist-release/*.dmg 2>/dev/null | wc -l)
-          echo "Found $DMG_COUNT DMG installer(s) ready for GitHub Release upload."
 
-      - name: Generate Checksums & Update Metadata
+          WIN_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.exe" | wc -l)
+          MAC_ARM64_COUNT=$(find dist-release -maxdepth 1 -type f \( -iname "*arm64*.dmg" -o -iname "*aarch64*.dmg" \) | wc -l)
+          MAC_X64_COUNT=$(find dist-release -maxdepth 1 -type f \( -iname "*x64*.dmg" -o -iname "*intel*.dmg" -o -iname "*x86_64*.dmg" \) | wc -l)
+          LINUX_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.AppImage" | wc -l)
+
+          echo "Artifact counts -> Windows .exe: $WIN_COUNT | macOS ARM64 .dmg: $MAC_ARM64_COUNT | macOS x64 .dmg: $MAC_X64_COUNT | Linux .AppImage: $LINUX_COUNT"
+
+          MISSING=0
+          if [ "$WIN_COUNT" -eq 0 ]; then echo "Error: Missing Windows .exe installer."; MISSING=1; fi
+          if [ "$MAC_ARM64_COUNT" -eq 0 ]; then echo "Error: Missing macOS ARM64 .dmg installer."; MISSING=1; fi
+          if [ "$MAC_X64_COUNT" -eq 0 ]; then echo "Error: Missing macOS x64 .dmg installer."; MISSING=1; fi
+          if [ "$LINUX_COUNT" -eq 0 ]; then echo "Error: Missing Linux .AppImage installer."; MISSING=1; fi
+          if [ "$MISSING" -ne 0 ]; then
+            echo "Aborting draft release creation because required platform assets are missing."
+            exit 1
+          fi
+
+      - name: Generate & Verify Checksums and Update Metadata
+        id: meta
         shell: bash
+        env:
+          MAC_SIGNED: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
         run: |
-          mkdir -p dist-release
           cd dist-release
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
@@ -329,41 +225,103 @@ jobs:
             VERSION=$(node -p "require('../package.json').version")
             TAG="v${VERSION}"
           fi
-          shopt -s nullglob
-          BINARIES=(*.exe *.dmg *.AppImage *.apk)
-          if [ ${#BINARIES[@]} -gt 0 ]; then
-            sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+          if echo "$VERSION" | grep -Eqi '(alpha|beta|rc|preview|pre)'; then
+            CHANNEL="beta"
+            IS_PRERELEASE="true"
+          else
+            CHANNEL="stable"
+            IS_PRERELEASE="false"
           fi
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+          shopt -s nullglob
+          BINARIES=(*.exe *.dmg *.AppImage)
+          if [ ${#BINARIES[@]} -eq 0 ]; then
+            echo "Error: Cannot generate checksums without desktop installer binaries."
+            exit 1
+          fi
+          sha256sum "${BINARIES[@]}" > SHA256SUMS.txt
+          echo "=== Verifying SHA256SUMS.txt ==="
+          sha256sum -c SHA256SUMS.txt
+
           node -e "
             const fs = require('fs');
-            const files = fs.readdirSync('.').filter(f => /\.(exe|dmg|AppImage|apk)$/i.test(f));
+            const crypto = require('crypto');
+            const [version, tagName, repo, channel, macSignedStr] = process.argv.slice(1);
+            const macSigned = macSignedStr === 'true';
+            const files = fs.readdirSync('.').filter(f => /\.(exe|dmg|AppImage)$/i.test(f));
+            const makeEntry = (fileName) => {
+              const buf = fs.readFileSync(fileName);
+              const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+              return {
+                fileName,
+                size: buf.length,
+                sha256,
+                downloadUrl: 'https://github.com/' + repo + '/releases/download/' + tagName + '/' + encodeURIComponent(fileName),
+              };
+            };
+            const platformAssets = {};
+            const assetList = files.map(makeEntry);
+            for (const entry of assetList) {
+              const lower = entry.fileName.toLowerCase();
+              if (lower.endsWith('.exe')) platformAssets.windows = entry;
+              else if (lower.endsWith('.appimage')) platformAssets.linux = entry;
+              else if (lower.endsWith('.dmg')) {
+                if (lower.includes('arm64') || lower.includes('aarch64')) platformAssets.macosArm64 = entry;
+                else if (lower.includes('x64') || lower.includes('intel') || lower.includes('x86_64')) platformAssets.macosX64 = entry;
+              }
+            }
             const meta = {
-              version: process.argv[1],
-              tagName: process.argv[2],
+              version,
+              tagName,
+              channel,
+              prerelease: channel === 'beta',
+              macSigned,
               publishedAt: new Date().toISOString(),
-              repository: process.argv[3],
-              assets: files.map(name => ({
-                name,
-                size: fs.statSync(name).size,
-                downloadUrl: 'https://github.com/' + process.argv[3] + '/releases/download/' + process.argv[2] + '/' + name
-              }))
+              repository: repo,
+              checksumsUrl: 'https://github.com/' + repo + '/releases/download/' + tagName + '/SHA256SUMS.txt',
+              platforms: platformAssets,
+              assets: assetList,
             };
             fs.writeFileSync('update.json', JSON.stringify(meta, null, 2) + '\n');
-          " "$VERSION" "$TAG" "${{ github.repository }}"
-          ls -lh
 
-      - name: Create GitHub Release and Upload Genuine Artifacts
+            // Strictly validate generated update.json and cross-check SHA256SUMS.txt
+            const parsed = JSON.parse(fs.readFileSync('update.json', 'utf8'));
+            const requiredPlatforms = ['windows', 'macosArm64', 'macosX64', 'linux'];
+            for (const key of requiredPlatforms) {
+              const entry = parsed.platforms && parsed.platforms[key];
+              if (!entry || !entry.fileName || !(entry.size > 0) || !/^[a-f0-9]{64}$/.test(entry.sha256) || !entry.downloadUrl.startsWith('https://github.com/')) {
+                throw new Error('Invalid or missing update.json entry for platform: ' + key);
+              }
+            }
+            const sums = fs.readFileSync('SHA256SUMS.txt', 'utf8').trim().split(/\r?\n/);
+            if (sums.length !== files.length) {
+              throw new Error('SHA256SUMS.txt entry count (' + sums.length + ') does not match installer count (' + files.length + ').');
+            }
+            for (const asset of parsed.assets) {
+              const expectedLine = asset.sha256 + '  ' + asset.fileName;
+              if (!sums.includes(expectedLine)) {
+                throw new Error('SHA256SUMS.txt missing matching entry for ' + asset.fileName);
+              }
+            }
+            console.log('Validated update.json and SHA256SUMS.txt for all ' + requiredPlatforms.length + ' required platform targets.');
+          " "$VERSION" "$TAG" "${{ github.repository }}" "$CHANNEL" "$MAC_SIGNED"
+
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create Draft GitHub Release and Upload Verified Artifacts
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist-release/*.exe
             dist-release/*.dmg
             dist-release/*.AppImage
-            dist-release/*.apk
             dist-release/SHA256SUMS.txt
             dist-release/update.json
-          draft: false
-          prerelease: false
+          draft: true
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
