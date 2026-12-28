@@ -28,7 +28,7 @@ export interface ReleaseInfo {
   androidApkUrl?: string;
 }
 
-export const CURRENT_VERSION = '1.0.0';
+export const CURRENT_VERSION = '1.2.0';
 export const APP_VERSION = CURRENT_VERSION;
 export const GITHUB_REPO = 'jyotibhandari140-create/Designocreate-';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO}`;

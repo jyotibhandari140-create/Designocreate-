@@ -1,6 +1,6 @@
 {
   "name": "designocreate-desktop",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Electron desktop packaging for Designocreate (Windows .exe, macOS .dmg, Linux .AppImage)",
   "main": "main.cjs",
