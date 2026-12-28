@@ -1,5 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  Blend,
   Camera,
   Compass,
   Diamond,
@@ -32,6 +34,7 @@ import {
   formatTimecode,
   getMaxVideoTrimDuration,
 } from '../engine/timelineMath';
+import { getTransitionPresetMeta, type CombinedTransitionBundle } from '../engine/transitions';
 import {
   ASPECT_RATIO_PRESETS,
   CAMERA_PROPERTY_LABELS,
@@ -53,6 +56,7 @@ import {
   type LayerMaskConfig,
   type LayerMotionPath,
   type LayerTransitionConfig,
+  type LayerTransitionType,
   type LightingAnimatableProperty,
   type LightingConfig,
   type ProjectAsset,
@@ -62,6 +66,7 @@ import {
   type ShapeKind,
   type ShapeLayer,
   type TextLayer,
+  type TransitionDirection,
   type VideoEndBehavior,
   type VideoLayer,
 } from '../engine/types';
@@ -88,6 +93,21 @@ export interface SelectedKeyframeRef {
   keyframeId: string;
 }
 
+export type PropertiesTabId =
+  | 'transform'
+  | 'animation'
+  | 'mask'
+  | 'fx'
+  | 'trans'
+  | 'blending'
+  | 'advanced'
+  | 'camera'
+  | 'place'
+  | 'adjust'
+  | 'items'
+  | 'shadows'
+  | 'light';
+
 interface PropertiesPanelProps {
   layer: Layer | null;
   camera: CameraRig;
@@ -95,7 +115,7 @@ interface PropertiesPanelProps {
   fps?: number;
   currentTime: number;
   selectedKeyframe: SelectedKeyframeRef | null;
-  defaultTab?: 'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust' | 'shadows';
+  defaultTab?: PropertiesTabId | 'layer';
   lighting?: LightingConfig;
   background?: ProjectBackground;
   assets?: ProjectAsset[];
@@ -112,6 +132,8 @@ interface PropertiesPanelProps {
   onFitToCanvas?: () => void;
   onToggleVisibility?: (layerId: string) => void;
   onToggleLock?: (layerId: string) => void;
+  onMoveLayerOrder?: (layerId: string, dir: 'up' | 'down') => void;
+  onReorderLayer?: (layerId: string, targetDisplaySlot: number) => void;
   audioSettings?: ProjectAudioSettings;
   onUpdateAudioSettings?: (patch: Partial<ProjectAudioSettings>) => void;
   onChangeBackground?: (bg: ProjectBackground, commit?: boolean) => void;
@@ -127,8 +149,27 @@ interface PropertiesPanelProps {
   ) => void;
   onSelectLayer?: (layerId: string) => void;
   onUpdateTransition?: (layerId: string, patch: Partial<LayerTransitionConfig>) => void;
+  onApplyBetweenClips?: (
+    leftLayerId: string,
+    rightLayerId: string,
+    opts: {
+      type: LayerTransitionType;
+      duration: number;
+      direction: TransitionDirection;
+      easing: EasingType;
+      intensity: number;
+    },
+  ) => void;
+  onApplyCombinedBundle?: (
+    layerId: string,
+    bundle: CombinedTransitionBundle,
+    overrides?: { durationScale?: number; intensity?: number },
+  ) => void;
   onUpdateMask?: (layerId: string, patch: Partial<LayerMaskConfig>) => void;
-  onPreviewTransition?: (phase: 'in' | 'out') => void;
+  onPreviewTransition?: (
+    phase: 'in' | 'out' | 'between',
+    pair?: { leftLayerId: string; rightLayerId: string },
+  ) => void;
   onUpdateLayerMeta: (layerId: string, patch: Partial<Pick<Layer, 'name' | 'inPoint' | 'outPoint'>>) => void;
   onSetLayerPropValue: (layerId: string, prop: LayerAnimatableProperty, value: number) => void;
   onToggleLayerKeyframe: (layerId: string, prop: LayerAnimatableProperty) => void;
@@ -203,18 +244,62 @@ const SliderRow: React.FC<SliderRowProps> = ({
   onChange,
   onToggleKeyframe,
 }) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [editText, setEditText] = useState('');
+
   const formatted =
     Math.abs(step) < 1 ? value.toFixed(step <= 0.05 ? 2 : 1) : Math.round(value).toString();
+
+  const handleStartEdit = () => {
+    if (disabled) return;
+    setEditText(formatted);
+    setIsEditing(true);
+  };
+
+  const handleCommitEdit = () => {
+    setIsEditing(false);
+    const parsed = parseFloat(editText);
+    if (!isNaN(parsed)) {
+      const clamped = Math.min(max, Math.max(min, parsed));
+      onChange(clamped);
+    }
+  };
+
+  const testIdKey = label.toLowerCase().replace(/[^a-z0-9]/g, '-');
 
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-[#CBD5E1] font-medium truncate">{label}</span>
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="font-mono text-[11px] tabular-nums text-[#EEF2F7] min-w-[44px] text-right">
-            {formatted}
-            {unit}
-          </span>
+          {isEditing ? (
+            <input
+              type="number"
+              data-testid={`prop-input-${testIdKey}`}
+              autoFocus
+              step={step}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onBlur={handleCommitEdit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleCommitEdit();
+                if (e.key === 'Escape') setIsEditing(false);
+              }}
+              className="w-14 h-5 px-1 py-0 text-right font-mono text-[11px] bg-[#090D16] border border-[#23E2B8] rounded text-[#EEF2F7] focus:outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              data-testid={`prop-readout-${testIdKey}`}
+              onClick={handleStartEdit}
+              disabled={disabled}
+              title={`Click to type exact ${label} value`}
+              className="font-mono text-[11px] tabular-nums text-[#EEF2F7] min-w-[44px] text-right px-1 py-0.5 rounded hover:bg-[#182338] transition-colors cursor-text"
+            >
+              {formatted}
+              {unit}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleKeyframe}
@@ -331,15 +416,19 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   onFitToCanvas,
   onToggleVisibility,
   onToggleLock,
+  onMoveLayerOrder,
+  onReorderLayer,
   audioSettings,
   onUpdateAudioSettings,
   onUpdateTransition,
+  onApplyBetweenClips,
+  onApplyCombinedBundle,
   onUpdateMask,
   onPreviewTransition,
 }) => {
-  const [tab, setTab] = useState<
-    'layer' | 'camera' | 'light' | 'fx' | 'trans' | 'mask' | 'items' | 'place' | 'adjust' | 'shadows'
-  >(defaultTab ?? 'layer');
+  const [tab, setTab] = useState<PropertiesTabId>(() =>
+    defaultTab === 'layer' ? 'transform' : defaultTab,
+  );
   const [fxSubTab, setFxSubTab] = useState<'effects' | 'color'>('effects');
   const shapes = moduleRegistry.getByKind('shape');
 
@@ -388,7 +477,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
       className="h-full min-h-0 flex-1 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
     >
       <div className="px-2 pt-2 pb-1.5 border-b border-[#23314C] shrink-0 space-y-1">
-        {/* Primary 7 Dedicated Tabs: Layer, Camera, Place, Adjust, Effects, Transitions, Masks */}
+        {/* 7 Dedicated Clip Inspector Tabs + Scene Tools Row */}
         <div
           role="tablist"
           aria-label="Properties sections"
@@ -397,10 +486,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <div className="grid grid-cols-4 gap-0.5">
             {(
               [
-                { id: 'layer', label: 'Layer', icon: Sliders },
-                { id: 'camera', label: 'Camera', icon: Camera },
-                { id: 'place', label: 'Place', icon: Compass },
-                { id: 'adjust', label: 'Adjust', icon: Settings2 },
+                { id: 'transform', label: 'Transform', icon: Sliders },
+                { id: 'animation', label: 'Anim', icon: Activity },
+                { id: 'mask', label: 'Mask', icon: Scissors },
+                { id: 'fx', label: 'Effects', icon: Sparkles },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
               <button
@@ -410,7 +499,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 data-testid={`prop-tab-${id}`}
                 onClick={() => setTab(id)}
                 aria-selected={tab === id}
-                title={label}
+                title={id === 'animation' ? 'Animation' : label}
                 className={`h-7 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-0.5 whitespace-nowrap transition-colors ${
                   tab === id
                     ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
@@ -425,9 +514,9 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <div className="grid grid-cols-3 gap-0.5">
             {(
               [
-                { id: 'fx', label: 'Effects', icon: Sparkles },
                 { id: 'trans', label: 'Transitions', icon: Shuffle },
-                { id: 'mask', label: 'Masks', icon: Scissors },
+                { id: 'blending', label: 'Blending', icon: Blend },
+                { id: 'advanced', label: 'Advanced', icon: Settings2 },
               ] as const
             ).map(({ id, label, icon: Icon }) => (
               <button
@@ -449,14 +538,17 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               </button>
             ))}
           </div>
-          <div className="grid grid-cols-3 gap-0.5 pt-0.5 border-t border-[#1C2740]">
+          <div className="grid grid-cols-6 gap-0.5 pt-0.5 border-t border-[#1C2740]">
             {(
               [
-                { id: 'items', label: 'Items', icon: Layers },
-                { id: 'shadows', label: 'Shadows', icon: Eclipse },
-                { id: 'light', label: 'Light', icon: Sun },
+                { id: 'camera', label: 'Cam', title: 'Camera', icon: Camera },
+                { id: 'place', label: 'Place', title: 'Place', icon: Compass },
+                { id: 'adjust', label: 'Shot', title: 'Adjust Shot', icon: Settings2 },
+                { id: 'items', label: 'Items', title: 'Shot Items', icon: Layers },
+                { id: 'shadows', label: 'Shad', title: 'Shadows', icon: Eclipse },
+                { id: 'light', label: 'Light', title: 'Lighting', icon: Sun },
               ] as const
-            ).map(({ id, label, icon: Icon }) => (
+            ).map(({ id, label, title }) => (
               <button
                 key={id}
                 type="button"
@@ -464,14 +556,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 data-testid={`prop-tab-${id}`}
                 onClick={() => setTab(id)}
                 aria-selected={tab === id}
-                title={label}
-                className={`h-6 px-1 rounded text-[10px] font-medium inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
+                title={title}
+                className={`h-6 px-0.5 rounded text-[9px] font-medium inline-flex items-center justify-center whitespace-nowrap transition-colors ${
                   tab === id
                     ? 'bg-[#182338] text-[#23E2B8] ring-1 ring-inset ring-[#23E2B8]/35'
                     : 'text-[#8194B2] hover:text-[#EEF2F7] hover:bg-[#11192A]'
                 }`}
               >
-                <Icon className="w-3 h-3 shrink-0" />
                 <span>{label}</span>
               </button>
             ))}
@@ -488,7 +579,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         {tab === 'trans' ? (
           <TransitionsPanel
             layer={layer}
+            layers={allLayers}
             onUpdateTransition={(layerId, patch) => onUpdateTransition?.(layerId, patch)}
+            onApplyBetweenClips={onApplyBetweenClips}
+            onApplyCombinedBundle={onApplyCombinedBundle}
             onPreviewTransition={onPreviewTransition}
           />
         ) : tab === 'mask' ? (
@@ -629,7 +723,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                   <button
                     type="button"
                     data-testid="items-open-layer-btn"
-                    onClick={() => setTab('layer')}
+                    onClick={() => setTab('transform')}
                     className="h-7 px-2 rounded-md bg-[#182338] hover:bg-[#223250] border border-[#23E2B8]/40 text-[10px] font-medium text-[#23E2B8] transition-colors"
                   >
                     Transform &amp; Content
@@ -1023,6 +1117,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 <EffectsSection
                   layer={layer}
                   currentTime={currentTime}
+                  showBlendMode={false}
                   onSetEffectValue={(prop, value, commit) =>
                     onSetEffectValue?.(layer.id, prop, value, commit)
                   }
@@ -1311,11 +1406,249 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <div className="py-10 px-3 text-center space-y-2">
             <p className="text-xs font-medium text-[#EEF2F7]">No layer selected</p>
             <p className="text-[11px] text-[#93A3BD]">
-              Select a layer on the preview stage, in Layers, or on the timeline to edit its transform and depth.
+              Select a layer on the preview stage, in Layers, or on the timeline to inspect its properties.
             </p>
           </div>
+        ) : tab === 'animation' ? (
+          <section data-testid="prop-section-animation" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">Animation &amp; Motion</h2>
+              <span className="text-[10px] font-mono text-[#23E2B8] truncate max-w-[120px]">
+                {layer.name}
+              </span>
+            </div>
+            {layer.type === 'audio' ? (
+              <div className="p-3 rounded-xl bg-[#090D16] border border-[#23314C] text-[11px] text-[#93A3BD]">
+                Audio timing and trim live in Transform; drag the audio clip directly on the timeline.
+              </div>
+            ) : (
+              <>
+                {onUpdateMotionPath && (
+                  <MotionPathSection
+                    layer={layer}
+                    currentTime={currentTime}
+                    projectDuration={duration}
+                    editingMotionPath={editingMotionPath}
+                    onUpdateMotionPath={(patch, commit) =>
+                      onUpdateMotionPath(layer.id, patch, commit)
+                    }
+                    onToggleProgressKeyframe={() => onToggleMotionPathProgressKf?.(layer.id)}
+                    onSetProgressValue={(v, commit) =>
+                      onSetMotionPathProgress?.(layer.id, v, commit)
+                    }
+                    onToggleEditOnStage={() => onToggleEditMotionPath?.()}
+                  />
+                )}
+                {onApplyAction && (
+                  <section className="pt-3 border-t border-[#23314C]">
+                    <ActionsSection
+                      layer={layer}
+                      currentTime={currentTime}
+                      onApplyAction={(opts) => onApplyAction(layer.id, opts)}
+                      onReverseKeyframes={() => onReverseLayerKeyframes?.(layer.id)}
+                      onCenterLayer={() => onCenterLayer?.(layer.id)}
+                      onClearLayerKeyframes={() => onClearLayerKeyframes?.(layer.id)}
+                    />
+                  </section>
+                )}
+              </>
+            )}
+          </section>
+        ) : tab === 'blending' ? (
+          <section data-testid="prop-section-blending" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">Blending &amp; Compositing</h2>
+              <span className="text-[10px] font-mono text-[#23E2B8] truncate max-w-[120px]">
+                {layer.name}
+              </span>
+            </div>
+            {layer.type === 'audio' ? (
+              <div className="p-3 rounded-xl bg-[#090D16] border border-[#23314C] text-[11px] text-[#93A3BD]">
+                Blending modes apply to visual layers only.
+              </div>
+            ) : (
+              <>
+                <SliderRow
+                  label={PROPERTY_LABELS.opacity}
+                  value={evaluatedLayer.transform.opacity}
+                  min={0}
+                  max={100}
+                  step={1}
+                  unit="%"
+                  defaultValue={100}
+                  disabled={layer.locked}
+                  hasKeyframes={Boolean(layer.keyframes.opacity?.length)}
+                  onKeyframeNow={Boolean(findKeyframeAtTime(layer.keyframes.opacity, currentTime))}
+                  onChange={(v) => onSetLayerPropValue(layer.id, 'opacity', v)}
+                  onToggleKeyframe={() => onToggleLayerKeyframe(layer.id, 'opacity')}
+                />
+
+                <div className="space-y-1.5 pt-2 border-t border-[#23314C]">
+                  <span className="text-[11px] text-[#93A3BD] block">Blend Mode</span>
+                  <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#090D16] border border-[#23314C]">
+                    {(
+                      [
+                        { id: 'normal', label: 'Normal' },
+                        { id: 'screen', label: 'Screen' },
+                        { id: 'multiply', label: 'Multiply' },
+                        { id: 'additive', label: 'Add' },
+                      ] as const
+                    ).map((bm) => {
+                      const active = (layer.blendMode ?? 'normal') === bm.id;
+                      return (
+                        <button
+                          key={bm.id}
+                          type="button"
+                          data-testid={`blend-mode-${bm.id}`}
+                          aria-pressed={active}
+                          onClick={() => onSetBlendMode?.(layer.id, bm.id)}
+                          className={`h-7 rounded-md text-[10px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-[#23E2B8] text-[#090D16]'
+                              : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                          }`}
+                        >
+                          {bm.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#090D16] border border-[#23314C]">
+                  <span className="text-xs text-[#CBD5E1]">Drop Shadow</span>
+                  <input
+                    type="checkbox"
+                    aria-label="Layer drop shadow"
+                    checked={Boolean(layer.content.shadow)}
+                    onChange={(e) =>
+                      onUpdateLayerContent(layer.id, { shadow: e.target.checked }, true)
+                    }
+                    className="accent-[#23E2B8] w-4 h-4 cursor-pointer"
+                  />
+                </div>
+              </>
+            )}
+          </section>
+        ) : tab === 'advanced' ? (
+          <section data-testid="prop-section-advanced" className="space-y-3.5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-semibold text-[#93A3BD]">Advanced Layer Inspector</h2>
+              <span className="text-[10px] font-mono text-[#23E2B8] capitalize">{layer.type}</span>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-[#090D16] border border-[#23314C] space-y-2 text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="text-[#93A3BD]">Layer ID</span>
+                <span className="font-mono text-[#EEF2F7] text-[10px]">{layer.id}</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#93A3BD]">Stacking Order</span>
+                <span className="font-mono text-[#23E2B8] text-[10px]">
+                  {Math.max(1, allLayers.findIndex((l) => l.id === layer.id) + 1)} /{' '}
+                  {Math.max(1, allLayers.length)} (top = front)
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#182338]">
+                {onToggleVisibility && (
+                  <button
+                    type="button"
+                    data-testid="adv-toggle-visible-btn"
+                    onClick={() => onToggleVisibility(layer.id)}
+                    className="flex-1 h-7 rounded bg-[#121A2B] border border-[#23314C] text-[10px] text-[#CBD5E1] inline-flex items-center justify-center gap-1"
+                  >
+                    {layer.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3 text-[#F59E22]" />}
+                    <span>{layer.visible ? 'Visible' : 'Hidden'}</span>
+                  </button>
+                )}
+                {onToggleLock && (
+                  <button
+                    type="button"
+                    data-testid="adv-toggle-lock-btn"
+                    onClick={() => onToggleLock(layer.id)}
+                    className="flex-1 h-7 rounded bg-[#121A2B] border border-[#23314C] text-[10px] text-[#CBD5E1] inline-flex items-center justify-center gap-1"
+                  >
+                    {layer.locked ? <Lock className="w-3 h-3 text-[#F59E22]" /> : <Unlock className="w-3 h-3" />}
+                    <span>{layer.locked ? 'Locked' : 'Unlocked'}</span>
+                  </button>
+                )}
+              </div>
+              {(onReorderLayer || onMoveLayerOrder) && allLayers.length > 1 && (
+                <div className="grid grid-cols-4 gap-1 pt-1 border-t border-[#182338]">
+                  <button
+                    type="button"
+                    data-testid="adv-move-top-btn"
+                    onClick={() => onReorderLayer?.(layer.id, 0)}
+                    className="h-6 rounded bg-[#121A2B] border border-[#23314C] text-[9px] text-[#CBD5E1] hover:text-[#23E2B8]"
+                  >
+                    To Front
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onMoveLayerOrder?.(layer.id, 'up')}
+                    className="h-6 rounded bg-[#121A2B] border border-[#23314C] text-[9px] text-[#CBD5E1] hover:text-[#23E2B8]"
+                  >
+                    Forward
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onMoveLayerOrder?.(layer.id, 'down')}
+                    className="h-6 rounded bg-[#121A2B] border border-[#23314C] text-[9px] text-[#CBD5E1] hover:text-[#23E2B8]"
+                  >
+                    Backward
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="adv-move-bottom-btn"
+                    onClick={() => onReorderLayer?.(layer.id, allLayers.length)}
+                    className="h-6 rounded bg-[#121A2B] border border-[#23314C] text-[9px] text-[#CBD5E1] hover:text-[#23E2B8]"
+                  >
+                    To Back
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-[#090D16] border border-[#23314C] space-y-1.5 text-[10px]">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#93A3BD] block">
+                Layer Pipeline Diagnostics
+              </span>
+              <div className="flex justify-between text-[#CBD5E1]">
+                <span>Transform Keyframes</span>
+                <span className="font-mono text-[#F59E22]">
+                  {Object.values(layer.keyframes).reduce((s, t) => s + (t?.length ?? 0), 0)}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#CBD5E1]">
+                <span>Mask</span>
+                <span className="font-mono text-[#23E2B8]">
+                  {layer.mask?.enabled ? `${layer.mask.type}` : 'Off'}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#CBD5E1]">
+                <span>In Transition</span>
+                <span className="font-mono text-[#23E2B8]">
+                  {layer.transition?.inType && layer.transition.inType !== 'none'
+                    ? getTransitionPresetMeta(layer.transition.inType).label
+                    : 'None'}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#CBD5E1]">
+                <span>Out Transition</span>
+                <span className="font-mono text-[#F59E22]">
+                  {layer.transition?.outType && layer.transition.outType !== 'none'
+                    ? getTransitionPresetMeta(layer.transition.outType).label
+                    : 'None'}
+                </span>
+              </div>
+              <div className="flex justify-between text-[#CBD5E1]">
+                <span>Blend Mode</span>
+                <span className="font-mono uppercase">{layer.blendMode ?? 'normal'}</span>
+              </div>
+            </div>
+          </section>
         ) : (
-          <>
+          <div data-testid="prop-section-transform" className="space-y-4">
             {/* Layer Name & Visibility Range */}
             <section className="space-y-2.5 pb-3 border-b border-[#23314C]">
               <label className="block space-y-1">
@@ -1395,10 +1728,10 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               )}
             </section>
 
-            {/* 2.5D Transform Controls (visual layers) */}
+            {/* 2.5D Transform Controls (visual layers — cleanly separated from Blending/Animation/Effects/Masks) */}
             {layer.type !== 'audio' && (
             <section className="space-y-3 pb-3 border-b border-[#23314C]">
-              <h2 className="text-xs font-semibold text-[#93A3BD]">Transform & Depth</h2>
+              <h2 className="text-xs font-semibold text-[#93A3BD]">Transform &amp; Depth</h2>
               <SliderRow
                 label={PROPERTY_LABELS.x}
                 value={evaluatedLayer.transform.x}
@@ -1444,8 +1777,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
               <SliderRow
                 label={PROPERTY_LABELS.scale}
                 value={evaluatedLayer.transform.scale}
-                min={10}
-                max={250}
+                min={1}
+                max={500}
                 step={1}
                 unit="%"
                 defaultValue={100}
@@ -1455,6 +1788,38 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 onChange={(v) => onSetLayerPropValue(layer.id, 'scale', v)}
                 onToggleKeyframe={() => onToggleLayerKeyframe(layer.id, 'scale')}
               />
+              {/* Quick Scale Presets for Oversized Media */}
+              <div className="flex items-center gap-1 pt-0.5" data-testid="scale-quick-presets">
+                <span className="text-[10px] text-[#64748B] mr-0.5">Quick:</span>
+                {[25, 50, 75, 100].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    data-testid={`scale-preset-${preset}`}
+                    disabled={layer.locked}
+                    onClick={() => onSetLayerPropValue(layer.id, 'scale', preset)}
+                    className={`h-5 px-1.5 rounded text-[10px] font-mono transition-colors ${
+                      Math.round(evaluatedLayer.transform.scale) === preset
+                        ? 'bg-[#23E2B8]/20 border border-[#23E2B8]/40 text-[#23E2B8]'
+                        : 'bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[#93A3BD] hover:text-[#EEF2F7]'
+                    }`}
+                  >
+                    {preset}%
+                  </button>
+                ))}
+                {onFitToCanvas && (
+                  <button
+                    type="button"
+                    data-testid="scale-fit-canvas"
+                    disabled={layer.locked}
+                    onClick={() => onFitToCanvas()}
+                    title="Fit media to canvas dimensions"
+                    className="h-5 px-1.5 ml-auto rounded text-[10px] font-medium bg-[#121A2B] hover:bg-[#182338] border border-[#23314C] text-[#23E2B8] hover:text-[#23E2B8]/80 transition-colors"
+                  >
+                    Fit
+                  </button>
+                )}
+              </div>
               <SliderRow
                 label={PROPERTY_LABELS.rotation}
                 value={evaluatedLayer.transform.rotation}
@@ -1468,20 +1833,6 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 onKeyframeNow={Boolean(findKeyframeAtTime(layer.keyframes.rotation, currentTime))}
                 onChange={(v) => onSetLayerPropValue(layer.id, 'rotation', v)}
                 onToggleKeyframe={() => onToggleLayerKeyframe(layer.id, 'rotation')}
-              />
-              <SliderRow
-                label={PROPERTY_LABELS.opacity}
-                value={evaluatedLayer.transform.opacity}
-                min={0}
-                max={100}
-                step={1}
-                unit="%"
-                defaultValue={100}
-                disabled={layer.locked}
-                hasKeyframes={Boolean(layer.keyframes.opacity?.length)}
-                onKeyframeNow={Boolean(findKeyframeAtTime(layer.keyframes.opacity, currentTime))}
-                onChange={(v) => onSetLayerPropValue(layer.id, 'opacity', v)}
-                onToggleKeyframe={() => onToggleLayerKeyframe(layer.id, 'opacity')}
               />
             </section>
             )}
@@ -1539,44 +1890,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 onChange={(patch, commit) => onUpdateLayerContent(layer.id, patch, commit)}
               />
             )}
-
-            {/* Motion Path & Animation Actions (visual layers) */}
-            {layer.type !== 'audio' && (
-              <>
-                {onUpdateMotionPath && (
-                  <section className="pt-3 border-t border-[#23314C]">
-                    <MotionPathSection
-                      layer={layer}
-                      currentTime={currentTime}
-                      projectDuration={duration}
-                      editingMotionPath={editingMotionPath}
-                      onUpdateMotionPath={(patch, commit) =>
-                        onUpdateMotionPath(layer.id, patch, commit)
-                      }
-                      onToggleProgressKeyframe={() => onToggleMotionPathProgressKf?.(layer.id)}
-                      onSetProgressValue={(v, commit) =>
-                        onSetMotionPathProgress?.(layer.id, v, commit)
-                      }
-                      onToggleEditOnStage={() => onToggleEditMotionPath?.()}
-                    />
-                  </section>
-                )}
-
-                {onApplyAction && (
-                  <section className="pt-3 border-t border-[#23314C]">
-                    <ActionsSection
-                      layer={layer}
-                      currentTime={currentTime}
-                      onApplyAction={(opts) => onApplyAction(layer.id, opts)}
-                      onReverseKeyframes={() => onReverseLayerKeyframes?.(layer.id)}
-                      onCenterLayer={() => onCenterLayer?.(layer.id)}
-                      onClearLayerKeyframes={() => onClearLayerKeyframes?.(layer.id)}
-                    />
-                  </section>
-                )}
-              </>
-            )}
-          </>
+          </div>
         )}
       </div>
 

@@ -17,6 +17,7 @@ import type {
 interface EffectsSectionProps {
   layer: Layer;
   currentTime: number;
+  showBlendMode?: boolean;
   onSetEffectValue: (prop: EffectAnimatableProperty, value: number, commit?: boolean) => void;
   onToggleEffectKeyframe: (prop: EffectAnimatableProperty) => void;
   onUpdateEffects: (patch: Partial<LayerEffects>, commit?: boolean) => void;
@@ -70,6 +71,7 @@ const EFFECT_SLIDERS: EffectSliderDef[] = [
 export const EffectsSection: React.FC<EffectsSectionProps> = ({
   layer,
   currentTime,
+  showBlendMode = true,
   onSetEffectValue,
   onToggleEffectKeyframe,
   onUpdateEffects,
@@ -221,27 +223,29 @@ export const EffectsSection: React.FC<EffectsSectionProps> = ({
       </div>
 
       {/* Blend Mode */}
-      <div className="space-y-1.5">
-        <span className="text-[11px] text-[#93A3BD]">Blend Mode</span>
-        <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#101829] border border-[#23314C]">
-          {BLEND_MODES.map((bm) => (
-            <button
-              key={bm.id}
-              type="button"
-              data-testid={`blend-mode-${bm.id}`}
-              aria-pressed={currentBlend === bm.id}
-              onClick={() => onSetBlendMode(bm.id)}
-              className={`h-7 rounded-md text-[10px] font-semibold transition-colors ${
-                currentBlend === bm.id
-                  ? 'bg-[#23E2B8] text-[#090D16]'
-                  : 'text-[#93A3BD] hover:text-[#EEF2F7]'
-              }`}
-            >
-              {bm.label}
-            </button>
-          ))}
+      {showBlendMode && (
+        <div className="space-y-1.5">
+          <span className="text-[11px] text-[#93A3BD]">Blend Mode</span>
+          <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#101829] border border-[#23314C]">
+            {BLEND_MODES.map((bm) => (
+              <button
+                key={bm.id}
+                type="button"
+                data-testid={`blend-mode-${bm.id}`}
+                aria-pressed={currentBlend === bm.id}
+                onClick={() => onSetBlendMode(bm.id)}
+                className={`h-7 rounded-md text-[10px] font-semibold transition-colors ${
+                  currentBlend === bm.id
+                    ? 'bg-[#23E2B8] text-[#090D16]'
+                    : 'text-[#93A3BD] hover:text-[#EEF2F7]'
+                }`}
+              >
+                {bm.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Optical & Stylized Effects */}
       <div className="p-2.5 rounded-lg bg-[#101829] border border-[#23314C] space-y-3">

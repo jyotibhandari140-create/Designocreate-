@@ -7,6 +7,7 @@ import {
   Palette,
   PersonStanding,
   Plus,
+  Shuffle,
   Sliders,
   Subtitles,
   Wand2,
@@ -61,6 +62,7 @@ import {
   groupLayers,
   pasteAttributesToLayers,
   pasteLayersAtTime,
+  reorderLayerByDisplaySlot,
   splitLayerAtTime,
   ungroupLayers,
 } from './engine/layerOps';
@@ -84,6 +86,14 @@ import {
 } from './engine/timelineMath';
 import { clampTimeIntoClip } from './engine/touchGestures';
 import {
+  DEFAULT_LAYER_TRANSITION,
+  applyBetweenClipsTransition,
+  applyCombinedBundleToLayer,
+  getTransitionPresetMeta,
+  type CombinedTransitionBundle,
+  type TransitionDropPayload,
+} from './engine/transitions';
+import {
   LAYER_ANIMATABLE_PROPS,
   type AspectRatio,
   type CameraAnimatableProperty,
@@ -96,6 +106,7 @@ import {
   type LayerMaskConfig,
   type LayerMotionPath,
   type LayerTransitionConfig,
+  type LayerTransitionType,
   type LightingAnimatableProperty,
   type LightingConfig,
   type MediaCrop,
@@ -106,6 +117,7 @@ import {
   type ProjectCaptions,
   type ResolutionPreset,
   type ShapeKind,
+  type TransitionDirection,
   type VectorPathData,
 } from './engine/types';
 import './modules/builtins';
@@ -141,6 +153,7 @@ import { UpdateSettingsModal } from './components/UpdateSettingsModal';
 import { CaptionsPanel } from './components/CaptionsPanel';
 import { PlacePanel } from './components/PlacePanel';
 import { RecipesPanel } from './components/RecipesPanel';
+import { TransitionsPanel } from './components/TransitionsPanel';
 import { VoicePanel } from './components/VoicePanel';
 import { alignLayers, computeLayerBoundingBox, getStageWorldBounds, type AlignAction } from './engine/alignMath';
 import { type MotionRecipe } from './engine/recipes';
@@ -176,6 +189,7 @@ type SidebarTab =
   | 'captions'
   | 'voice'
   | 'place'
+  | 'transitions'
   | null;
 
 export default function App() {
@@ -1904,6 +1918,17 @@ export default function App() {
     });
   };
 
+  const handleReorderLayer = useCallback(
+    (layerId: string, targetDisplaySlot: number) => {
+      commitProject((p) => {
+        const res = reorderLayerByDisplaySlot(p.layers, layerId, targetDisplaySlot);
+        if (!res.changed) return p;
+        return { ...p, layers: res.layers };
+      });
+    },
+    [],
+  );
+
   const handleDuplicateLayer = (id: string) => {
     const src = project.layers.find((l) => l.id === id);
     if (!src) return;
@@ -2571,14 +2596,8 @@ export default function App() {
           return {
             ...l,
             transition: {
-              ...(l.transition ?? {
-                inType: 'none',
-                inDuration: 0.5,
-                inEasing: 'easeOut',
-                outType: 'none',
-                outDuration: 0.5,
-                outEasing: 'easeIn',
-              }),
+              ...DEFAULT_LAYER_TRANSITION,
+              ...(l.transition ?? {}),
               ...patch,
             },
           };
@@ -2587,6 +2606,135 @@ export default function App() {
       });
     },
     [],
+  );
+
+  const handleApplyBetweenClips = useCallback(
+    (
+      leftLayerId: string,
+      rightLayerId: string,
+      opts: {
+        type: LayerTransitionType;
+        duration: number;
+        direction: TransitionDirection;
+        easing: EasingType;
+        intensity: number;
+      },
+    ) => {
+      let applied = false;
+      setHistory((prev) => {
+        const res = applyBetweenClipsTransition(prev.present.layers, leftLayerId, rightLayerId, opts);
+        if (!res.updated) return prev;
+        applied = true;
+        return pushHistory(prev, { ...prev.present, layers: res.layers });
+      });
+      if (applied) {
+        showToast(`Applied ${getTransitionPresetMeta(opts.type).label} between clips`);
+      }
+    },
+    [],
+  );
+
+  const handleApplyCombinedBundle = useCallback(
+    (
+      layerId: string,
+      bundle: CombinedTransitionBundle,
+      overrides?: { durationScale?: number; intensity?: number },
+    ) => {
+      setHistory((prev) => {
+        const nextLayers = prev.present.layers.map((l) =>
+          l.id === layerId ? applyCombinedBundleToLayer(l, bundle, overrides) : l,
+        );
+        return pushHistory(prev, { ...prev.present, layers: nextLayers });
+      });
+      showToast(`Applied "${bundle.label}"`);
+    },
+    [],
+  );
+
+  const handleDropTransitionOnClip = useCallback(
+    (layerId: string, payload: TransitionDropPayload, zone?: 'in' | 'out' | 'full') => {
+      const targetLayer = projectRef.current.layers.find((l) => l.id === layerId);
+      if (!targetLayer || targetLayer.type === 'audio') return;
+      selectSingleLayer(layerId);
+
+      if (payload.mode === 'combined' && payload.outType) {
+        setHistory((prev) => {
+          const nextLayers = prev.present.layers.map((l) =>
+            l.id !== layerId
+              ? l
+              : {
+                  ...l,
+                  transition: {
+                    ...DEFAULT_LAYER_TRANSITION,
+                    ...(l.transition ?? {}),
+                    inType: payload.type,
+                    inDirection: payload.direction ?? 'left',
+                    inDuration: payload.duration,
+                    inEasing: payload.easing ?? 'easeOut',
+                    inIntensity: payload.intensity ?? 80,
+                    outType: payload.outType!,
+                    outDirection: payload.outDirection ?? 'right',
+                    outDuration: payload.outDuration ?? payload.duration,
+                    outEasing: payload.outEasing ?? 'easeIn',
+                    outIntensity: payload.intensity ?? 80,
+                  },
+                },
+          );
+          return pushHistory(prev, { ...prev.present, layers: nextLayers });
+        });
+        showToast(`Dropped combined transition on "${targetLayer.name}"`);
+        return;
+      }
+
+      const resolvedPhase: 'in' | 'out' =
+        zone === 'out' || (zone !== 'in' && payload.mode === 'out') ? 'out' : 'in';
+
+      handleUpdateLayerTransition(
+        layerId,
+        resolvedPhase === 'in'
+          ? {
+              inType: payload.type,
+              inDuration: payload.duration,
+              inDirection: payload.direction ?? 'left',
+              inEasing: payload.easing ?? 'easeOut',
+              inIntensity: payload.intensity ?? 80,
+            }
+          : {
+              outType: payload.type,
+              outDuration: payload.duration,
+              outDirection: payload.direction ?? 'right',
+              outEasing: payload.easing ?? 'easeIn',
+              outIntensity: payload.intensity ?? 80,
+            },
+      );
+      showToast(
+        `Applied ${getTransitionPresetMeta(payload.type).label} (${resolvedPhase.toUpperCase()}) to "${targetLayer.name}"`,
+      );
+    },
+    [handleUpdateLayerTransition],
+  );
+
+  const handlePreviewTransition = useCallback(
+    (phase: 'in' | 'out' | 'between', pair?: { leftLayerId: string; rightLayerId: string }) => {
+      if (phase === 'between' && pair) {
+        const left = projectRef.current.layers.find((l) => l.id === pair.leftLayerId);
+        if (left) {
+          const previewStart = Math.max(left.inPoint, left.outPoint - (left.transition?.outDuration ?? 0.6));
+          setCurrentTime(previewStart);
+          setIsPlaying(true);
+        }
+        return;
+      }
+      if (!selectedLayer) return;
+      if (phase === 'in') {
+        setCurrentTime(selectedLayer.inPoint);
+      } else {
+        const outDur = selectedLayer.transition?.outDuration ?? 0.5;
+        setCurrentTime(Math.max(selectedLayer.inPoint, selectedLayer.outPoint - outDur));
+      }
+      setIsPlaying(true);
+    },
+    [selectedLayer],
   );
 
   const handleUpdateLayerMask = useCallback(
@@ -3729,6 +3877,23 @@ export default function App() {
               <span className="text-[10px] font-medium leading-none">Place</span>
             </button>
 
+            <button
+              type="button"
+              data-testid="sidebar-transitions-btn"
+              aria-label="Transitions"
+              aria-pressed={sidebarTab === 'transitions'}
+              title="Transitions Studio — In, Out, Between Clips & Combined Presets"
+              onClick={() => toggleSidebarTab('transitions')}
+              className={`shrink-0 w-[58px] py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                sidebarTab === 'transitions'
+                  ? 'bg-[#182338] text-[#23E2B8] border border-[#23E2B8]/50'
+                  : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#141E33] border border-transparent'
+              }`}
+            >
+              <Shuffle className="w-4 h-4" />
+              <span className="text-[10px] font-medium leading-none">Trans</span>
+            </button>
+
             {/* Tablet-only (768px-1023px) Properties drawer toggle; Desktop >= 1024px has Properties docked on right */}
             <button
               type="button"
@@ -3940,6 +4105,37 @@ export default function App() {
                     />
                   </div>
                 </aside>
+              ) : sidebarTab === 'transitions' ? (
+                <aside
+                  aria-label="Transitions Studio"
+                  data-testid="transitions-studio-panel"
+                  className="h-full min-h-0 flex flex-col bg-[#0E1422] text-[#EEF2F7] overflow-hidden"
+                >
+                  <div className="px-3 py-2.5 border-b border-[#23314C] shrink-0 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Shuffle className="w-4 h-4 text-[#23E2B8]" />
+                      <h2 className="text-xs font-semibold text-[#EEF2F7]">Transitions</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab(null)}
+                      aria-label="Close transitions panel"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto dc-panel-scroll px-3 py-3 pb-6">
+                    <TransitionsPanel
+                      layer={selectedLayer}
+                      layers={project.layers}
+                      onUpdateTransition={handleUpdateLayerTransition}
+                      onApplyBetweenClips={handleApplyBetweenClips}
+                      onApplyCombinedBundle={handleApplyCombinedBundle}
+                      onPreviewTransition={handlePreviewTransition}
+                    />
+                  </div>
+                </aside>
               ) : (
                 <MediaLibraryPanel
                   activeTab={sidebarTab}
@@ -3971,6 +4167,7 @@ export default function App() {
                   onToggleVisibility={handleToggleVisibility}
                   onToggleLock={handleToggleLock}
                   onMoveLayerOrder={handleMoveLayerOrder}
+                  onReorderLayer={handleReorderLayer}
                   onDuplicateLayer={handleDuplicateLayer}
                   onDeleteLayer={handleDeleteLayer}
                 />
@@ -4089,6 +4286,8 @@ export default function App() {
                 onFitToCanvas={handleFitLayerToCanvas}
                 onToggleVisibility={handleToggleVisibility}
                 onToggleLock={handleToggleLock}
+                onMoveLayerOrder={handleMoveLayerOrder}
+                onReorderLayer={handleReorderLayer}
                 audioSettings={project.audioSettings}
                 onUpdateAudioSettings={handleUpdateProjectAudioSettings}
                 onChangeBackground={handleChangeBackground}
@@ -4096,19 +4295,10 @@ export default function App() {
                 onUpdateProjectMeta={handleUpdateProjectMeta}
                 onSelectLayer={handleSelectLayer}
                 onUpdateTransition={handleUpdateLayerTransition}
+                onApplyBetweenClips={handleApplyBetweenClips}
+                onApplyCombinedBundle={handleApplyCombinedBundle}
                 onUpdateMask={handleUpdateLayerMask}
-                onPreviewTransition={(phase) => {
-                  if (!selectedLayer) return;
-                  if (phase === 'in') {
-                    setCurrentTime(selectedLayer.inPoint);
-                  } else {
-                    const outDur = selectedLayer.transition?.outDuration ?? 0.5;
-                    setCurrentTime(
-                      Math.max(selectedLayer.inPoint, selectedLayer.outPoint - outDur),
-                    );
-                  }
-                  setIsPlaying(true);
-                }}
+                onPreviewTransition={handlePreviewTransition}
                 duration={project.duration}
                 fps={project.fps}
                 currentTime={currentTime}
@@ -4197,6 +4387,8 @@ export default function App() {
             onDeleteKeyframe={handleDeleteKeyframe}
             onUpdateKeyframeEasing={handleUpdateKeyframeEasing}
             onUpdateClipRange={handleUpdateClipRange}
+            onReorderLayer={handleReorderLayer}
+            onDropTransitionOnClip={handleDropTransitionOnClip}
             onAddKeyframeAtPlayhead={handleAddKeyframeAtPlayhead}
             onChangeDuration={handleChangeDuration}
             onChangeFps={handleChangeFps}
@@ -4302,6 +4494,7 @@ export default function App() {
           onToggleVisibility={handleToggleVisibility}
           onToggleLock={handleToggleLock}
           onMoveLayerOrder={handleMoveLayerOrder}
+          onReorderLayer={handleReorderLayer}
           onDuplicateLayer={handleDuplicateLayer}
           onDeleteLayer={handleDeleteLayer}
           onGroupSelected={handleGroupSelectedLayers}
@@ -4360,6 +4553,9 @@ export default function App() {
           onChangeBackground={handleChangeBackground}
           onUpdateProjectMeta={handleUpdateProjectMeta}
           onUpdateTransition={handleUpdateLayerTransition}
+          onApplyBetweenClips={handleApplyBetweenClips}
+          onApplyCombinedBundle={handleApplyCombinedBundle}
+          onPreviewTransition={handlePreviewTransition}
           onUpdateMask={handleUpdateLayerMask}
           showSafeAreas={showSafeAreas}
           onToggleSafeAreas={() => setShowSafeAreas((v) => !v)}

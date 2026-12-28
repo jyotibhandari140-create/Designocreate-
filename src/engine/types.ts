@@ -379,25 +379,60 @@ export interface StickmanLayerContent {
 export type LayerTransitionType =
   | 'none'
   | 'fade'
+  | 'crossDissolve'
+  | 'wipe'
+  | 'slide'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'spin'
+  | 'blur'
+  | 'flash'
+  | 'push'
+  | 'reveal'
+  | 'split'
+  | 'glitch'
+  | 'lightLeak'
+  | 'iris'
+  | 'dissolve'
+  | 'wipeRadial'
+  // Legacy directional aliases kept for backward project compatibility
   | 'slideLeft'
   | 'slideRight'
   | 'slideUp'
   | 'slideDown'
   | 'wipeHorizontal'
   | 'wipeVertical'
-  | 'wipeRadial'
-  | 'zoom'
-  | 'glitch'
-  | 'dissolve'
-  | 'iris';
+  | 'zoom';
+
+export type TransitionDirection =
+  | 'left'
+  | 'right'
+  | 'up'
+  | 'down'
+  | 'in'
+  | 'out'
+  | 'cw'
+  | 'ccw';
+
+export type TransitionCategoryId =
+  | 'in'
+  | 'out'
+  | 'between'
+  | 'combined'
+  | 'cameraMotion'
+  | 'creative';
 
 export interface LayerTransitionConfig {
   inType: LayerTransitionType;
-  inDuration: number; // seconds (0..3)
+  inDuration: number; // seconds (0.1..3)
   inEasing: EasingType;
+  inDirection?: TransitionDirection;
+  inIntensity?: number; // 0..100
   outType: LayerTransitionType;
-  outDuration: number; // seconds (0..3)
+  outDuration: number; // seconds (0.1..3)
   outEasing: EasingType;
+  outDirection?: TransitionDirection;
+  outIntensity?: number; // 0..100
 }
 
 export type LayerMaskType = 'rect' | 'ellipse' | 'rounded' | 'star';

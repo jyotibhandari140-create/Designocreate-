@@ -405,3 +405,112 @@ export function findAdjacentKeyframeTime(
   }
   return null;
 }
+
+/**
+ * Reorders `layerId` inside the project's stacking array (`0` = bottom/back, `length - 1` = top/front)
+ * while preserving every layer property (timeline range, keyframes, effects, masks, transitions, audio sync).
+ */
+export function reorderLayerToIndex(
+  layers: readonly Layer[],
+  layerId: string,
+  targetArrayIndex: number,
+): { layers: Layer[]; changed: boolean; targetArrayIndex: number } {
+  const fromIndex = layers.findIndex((l) => l.id === layerId);
+  if (fromIndex === -1 || layers.length <= 1) {
+    return { layers: [...layers], changed: false, targetArrayIndex: fromIndex };
+  }
+  const clamped = Math.max(0, Math.min(layers.length - 1, Math.round(targetArrayIndex)));
+  if (clamped === fromIndex) {
+    return { layers: [...layers], changed: false, targetArrayIndex: fromIndex };
+  }
+  const next = [...layers];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(clamped, 0, moved);
+  return { layers: next, changed: true, targetArrayIndex: clamped };
+}
+
+/**
+ * Maps a UI display insertion slot (where display index `0` is top-most row in timeline/stack
+ * and `layers.length` is bottom-most insertion line) into the underlying `layers` array index.
+ */
+export function reorderLayerByDisplaySlot(
+  layers: readonly Layer[],
+  layerId: string,
+  targetDisplayInsertionIndex: number,
+): { layers: Layer[]; changed: boolean; targetArrayIndex: number } {
+  const n = layers.length;
+  const fromArrayIndex = layers.findIndex((l) => l.id === layerId);
+  if (fromArrayIndex === -1 || n <= 1) {
+    return { layers: [...layers], changed: false, targetArrayIndex: fromArrayIndex };
+  }
+  const fromDisplayIndex = n - 1 - fromArrayIndex;
+  const clampedSlot = Math.max(0, Math.min(n, Math.round(targetDisplayInsertionIndex)));
+  // Dropping on the boundary immediately above or below itself leaves stack unchanged.
+  if (clampedSlot === fromDisplayIndex || clampedSlot === fromDisplayIndex + 1) {
+    return { layers: [...layers], changed: false, targetArrayIndex: fromArrayIndex };
+  }
+  // Display index after removing `moved`:
+  const finalDisplayIndex = clampedSlot > fromDisplayIndex ? clampedSlot - 1 : clampedSlot;
+  const targetArrayIndex = n - 1 - finalDisplayIndex;
+  return reorderLayerToIndex(layers, layerId, targetArrayIndex);
+}
+
+export interface AdjacentClipPair {
+  id: string;
+  leftLayer: Layer;
+  rightLayer: Layer;
+  boundaryTime: number;
+  overlapSeconds: number;
+  gapSeconds: number;
+}
+
+/**
+ * Finds chronological visual clip pairs that touch or nearly touch (or have a small overlap),
+ * used by Between Clips transitions.
+ */
+export function findAdjacentClipPairs(
+  layers: readonly Layer[],
+  maxGapSeconds = 1.5,
+): AdjacentClipPair[] {
+  const visual = layers
+    .filter((l) => l.type !== 'audio')
+    .slice()
+    .sort((a, b) => a.inPoint - b.inPoint || a.outPoint - b.outPoint);
+
+  const pairs: AdjacentClipPair[] = [];
+  for (let i = 0; i < visual.length; i++) {
+    const left = visual[i];
+    let bestRight: Layer | null = null;
+    let bestDist = Infinity;
+
+    for (let j = 0; j < visual.length; j++) {
+      if (i === j) continue;
+      const candidate = visual[j];
+      if (candidate.inPoint < left.inPoint - 0.05) continue;
+      const gap = candidate.inPoint - left.outPoint;
+      const overlap = Math.max(0, left.outPoint - candidate.inPoint);
+      const dist = Math.abs(gap);
+      if (gap <= maxGapSeconds && overlap <= Math.min(left.outPoint - left.inPoint, candidate.outPoint - candidate.inPoint) * 0.75) {
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestRight = candidate;
+        }
+      }
+    }
+
+    if (bestRight) {
+      const gap = bestRight.inPoint - left.outPoint;
+      const overlap = Math.max(0, left.outPoint - bestRight.inPoint);
+      pairs.push({
+        id: `${left.id}__${bestRight.id}`,
+        leftLayer: left,
+        rightLayer: bestRight,
+        boundaryTime: overlap > 0 ? (bestRight.inPoint + left.outPoint) / 2 : left.outPoint,
+        overlapSeconds: Number(overlap.toFixed(3)),
+        gapSeconds: Number(Math.max(0, gap).toFixed(3)),
+      });
+    }
+  }
+  return pairs;
+}
+

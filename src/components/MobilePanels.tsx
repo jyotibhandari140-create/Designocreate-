@@ -15,6 +15,7 @@ import {
   Film,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   Image as ImageIcon,
   Keyboard,
   Layers,
@@ -107,11 +108,14 @@ import { VoicePanel } from './VoicePanel';
 import { TransitionsPanel } from './TransitionsPanel';
 import { MaskPanel } from './MaskPanel';
 import type { AlignAction } from '../engine/alignMath';
+import type { CombinedTransitionBundle } from '../engine/transitions';
 import type {
   LayerMaskConfig,
   LayerTransitionConfig,
+  LayerTransitionType,
   ProjectAudioSettings,
   ProjectCaptions,
+  TransitionDirection,
 } from '../engine/types';
 import type { MotionRecipe } from '../engine/recipes';
 import type { TabletKeyboardPreference } from '../shortcuts/deviceKeyboard';
@@ -236,6 +240,7 @@ interface MobilePanelsProps {
   onToggleVisibility: (layerId: string) => void;
   onToggleLock: (layerId: string) => void;
   onMoveLayerOrder: (layerId: string, dir: 'up' | 'down') => void;
+  onReorderLayer?: (layerId: string, targetDisplaySlot: number) => void;
   onDuplicateLayer: (layerId: string) => void;
   onDeleteLayer: (layerId: string) => void;
   onGroupSelected: () => void;
@@ -299,6 +304,26 @@ interface MobilePanelsProps {
     }>,
   ) => void;
   onUpdateTransition?: (layerId: string, patch: Partial<LayerTransitionConfig>) => void;
+  onApplyBetweenClips?: (
+    leftLayerId: string,
+    rightLayerId: string,
+    opts: {
+      type: LayerTransitionType;
+      duration: number;
+      direction: TransitionDirection;
+      easing: EasingType;
+      intensity: number;
+    },
+  ) => void;
+  onApplyCombinedBundle?: (
+    layerId: string,
+    bundle: CombinedTransitionBundle,
+    overrides?: { durationScale?: number; intensity?: number },
+  ) => void;
+  onPreviewTransition?: (
+    phase: 'in' | 'out' | 'between',
+    pair?: { leftLayerId: string; rightLayerId: string },
+  ) => void;
   onUpdateMask?: (layerId: string, patch: Partial<LayerMaskConfig>) => void;
   showSafeAreas?: boolean;
   onToggleSafeAreas?: () => void;
@@ -365,6 +390,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onToggleVisibility,
     onToggleLock,
     onMoveLayerOrder,
+    onReorderLayer,
     onDuplicateLayer,
     onDeleteLayer,
     onGroupSelected,
@@ -410,6 +436,9 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
     onChangeBackground,
     onUpdateProjectMeta,
     onUpdateTransition,
+    onApplyBetweenClips,
+    onApplyCombinedBundle,
+    onPreviewTransition,
     onUpdateMask,
     showSafeAreas = false,
     onToggleSafeAreas,
@@ -441,6 +470,12 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
   const [objectCategory, setObjectCategory] = useState<ObjectCategory>('all');
   const [objectQuery, setObjectQuery] = useState('');
   const [effectsSubTab, setEffectsSubTab] = useState<'effects' | 'color'>('effects');
+  const [mobileDragSlot, setMobileDragSlot] = useState<{
+    layerId: string;
+    fromIdx: number;
+    slot: number;
+  } | null>(null);
+  const mobileLayerRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const { keyboardInset, isKeyboardOpen } = useVisualViewport();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -511,7 +546,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
   const sheetMaxHeightClass =
     activePanel === 'text'
       ? 'max-h-[min(46dvh,calc(100dvh-136px))]'
-      : activePanel === 'properties'
+      : activePanel === 'properties' || activePanel === 'transitions' || activePanel === 'mask'
         ? 'h-[min(56dvh,calc(100dvh-116px))] max-h-[min(56dvh,calc(100dvh-116px))]'
         : 'max-h-[min(56dvh,calc(100dvh-116px))]';
 
@@ -837,15 +872,89 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     displayLayers.map((layer, idx) => {
                       const isSel =
                         layer.id === selectedLayerId || selectedLayerIds.includes(layer.id);
+                      const isMobDragged = mobileDragSlot?.layerId === layer.id;
+                      const showTopLine =
+                        mobileDragSlot !== null &&
+                        mobileDragSlot.slot === idx &&
+                        mobileDragSlot.fromIdx !== idx &&
+                        mobileDragSlot.fromIdx !== idx - 1;
+                      const showBottomLine =
+                        mobileDragSlot !== null &&
+                        idx === displayLayers.length - 1 &&
+                        mobileDragSlot.slot === displayLayers.length &&
+                        mobileDragSlot.fromIdx !== displayLayers.length - 1;
+
+                      const startMobileLayerDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+                        if (!onReorderLayer) return;
+                        e.stopPropagation();
+                        const pointerId = e.pointerId;
+                        let latestSlot = idx;
+                        setMobileDragSlot({ layerId: layer.id, fromIdx: idx, slot: idx });
+                        try {
+                          e.currentTarget.setPointerCapture(pointerId);
+                        } catch {
+                          // ignore
+                        }
+                        const onMove = (ev: PointerEvent) => {
+                          if (ev.pointerId !== pointerId) return;
+                          if (ev.pointerType === 'touch' && ev.cancelable) ev.preventDefault();
+                          let nextSlot = displayLayers.length;
+                          for (let i = 0; i < displayLayers.length; i++) {
+                            const row = mobileLayerRowRefs.current[displayLayers[i].id];
+                            if (!row) continue;
+                            const r = row.getBoundingClientRect();
+                            if (ev.clientY < r.top + r.height * 0.5) {
+                              nextSlot = i;
+                              break;
+                            }
+                          }
+                          latestSlot = nextSlot;
+                          setMobileDragSlot({ layerId: layer.id, fromIdx: idx, slot: nextSlot });
+                        };
+                        const onUp = (ev: PointerEvent) => {
+                          if (ev.pointerId !== pointerId) return;
+                          window.removeEventListener('pointermove', onMove);
+                          window.removeEventListener('pointerup', onUp);
+                          window.removeEventListener('pointercancel', onUp);
+                          setMobileDragSlot(null);
+                          onReorderLayer(layer.id, latestSlot);
+                        };
+                        window.addEventListener('pointermove', onMove, { passive: false });
+                        window.addEventListener('pointerup', onUp);
+                        window.addEventListener('pointercancel', onUp);
+                      };
+
                       return (
                         <div
                           key={layer.id}
-                          className={`rounded-xl border px-2.5 py-2 flex items-center gap-2 ${
-                            isSel
-                              ? 'bg-[#182338] border-[#23E2B8]/70'
-                              : 'bg-[#121A2B] border-[#23314C]/70'
+                          ref={(el) => {
+                            mobileLayerRowRefs.current[layer.id] = el;
+                          }}
+                          className={`relative rounded-xl border px-2 py-2 flex items-center gap-1.5 ${
+                            isMobDragged
+                              ? 'opacity-45 bg-[#1B2A46] border-[#23E2B8]'
+                              : isSel
+                                ? 'bg-[#182338] border-[#23E2B8]/70'
+                                : 'bg-[#121A2B] border-[#23314C]/70'
                           }`}
                         >
+                          {showTopLine && (
+                            <div className="absolute left-0 right-0 -top-[2px] h-[3px] bg-[#23E2B8] z-30 pointer-events-none" />
+                          )}
+                          {showBottomLine && (
+                            <div className="absolute left-0 right-0 -bottom-[2px] h-[3px] bg-[#23E2B8] z-30 pointer-events-none" />
+                          )}
+                          {onReorderLayer && (
+                            <button
+                              type="button"
+                              data-testid={`mobile-layer-handle-${layer.id}`}
+                              aria-label={`Drag to reorder ${layer.name}`}
+                              onPointerDown={startMobileLayerDrag}
+                              className="h-9 w-7 rounded-lg inline-flex items-center justify-center text-[#64748B] hover:text-[#23E2B8] touch-none select-none shrink-0"
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onSelectLayer(layer.id, false)}
@@ -922,6 +1031,47 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                       );
                     })
                   )}
+                </div>
+              )}
+
+              {activePanel === 'transitions' && (
+                <div className="p-3.5 pb-10">
+                  <TransitionsPanel
+                    layer={selectedLayer}
+                    layers={layers}
+                    onUpdateTransition={(layerId, patch) => onUpdateTransition?.(layerId, patch)}
+                    onApplyBetweenClips={onApplyBetweenClips}
+                    onApplyCombinedBundle={onApplyCombinedBundle}
+                    onPreviewTransition={(phase, pair) => {
+                      onPreviewTransition?.(phase, pair);
+                      onSelectPanel(null);
+                    }}
+                  />
+                </div>
+              )}
+
+              {activePanel === 'mask' && (
+                <div className="p-3.5 pb-10">
+                  <MaskPanel
+                    layer={selectedLayer}
+                    allLayers={layers}
+                    onUpdateMask={(layerId, patch) => onUpdateMask?.(layerId, patch)}
+                  />
+                </div>
+              )}
+
+              {activePanel === 'place' && (
+                <div className="p-3.5 pb-10">
+                  <PlacePanel
+                    selectedLayerIds={[...selectedLayerIds]}
+                    layers={layers}
+                    aspectRatio={aspectRatio}
+                    showSafeAreas={showSafeAreas}
+                    onToggleSafeAreas={onToggleSafeAreas}
+                    onAlignAction={onAlignAction ?? (() => {})}
+                    onResetPosition={onResetPosition}
+                    onFitToCanvas={onFitToCanvas}
+                  />
                 </div>
               )}
 
@@ -1515,7 +1665,7 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
               {activePanel === 'properties' && (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <PropertiesPanel
-                    defaultTab="layer"
+                    defaultTab="transform"
                     layer={selectedLayer}
                     camera={camera}
                     lighting={lighting}
@@ -1533,6 +1683,8 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     onFitToCanvas={onFitToCanvas}
                     onToggleVisibility={onToggleVisibility}
                     onToggleLock={onToggleLock}
+                    onMoveLayerOrder={onMoveLayerOrder}
+                    onReorderLayer={onReorderLayer}
                     audioSettings={audioSettings}
                     onUpdateAudioSettings={onUpdateAudioSettings}
                     onChangeBackground={onChangeBackground}
@@ -1540,6 +1692,12 @@ export const MobilePanels: React.FC<MobilePanelsProps> = (props) => {
                     onUpdateProjectMeta={onUpdateProjectMeta}
                     onSelectLayer={(id) => onSelectLayer(id, false)}
                     onUpdateTransition={onUpdateTransition}
+                    onApplyBetweenClips={onApplyBetweenClips}
+                    onApplyCombinedBundle={onApplyCombinedBundle}
+                    onPreviewTransition={(phase, pair) => {
+                      onPreviewTransition?.(phase, pair);
+                      onSelectPanel(null);
+                    }}
                     onUpdateMask={onUpdateMask}
                     editingMotionPath={editingMotionPath}
                     duration={duration}

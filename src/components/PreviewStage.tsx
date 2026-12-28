@@ -1,9 +1,11 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Grid3X3,
   Hand,
+  Maximize,
   Maximize2,
   Minimize2,
   Move,
@@ -15,8 +17,20 @@ import {
   SkipBack,
   SkipForward,
   Spline,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { evaluateLayer, formatTimecode, getStageDimensions } from '../engine/animation';
+import {
+  PREVIEW_ZOOM_MIN,
+  PREVIEW_ZOOM_MAX,
+  PREVIEW_ZOOM_PRESETS,
+  clampPanOffset,
+  clampPreviewZoom,
+  computeZoomTowardPoint,
+  formatZoomPercentage,
+  getNextZoomPreset,
+} from '../engine/previewViewMath';
 import {
   computePinchZoomPan,
   computeTwoFingerMidpointAndDistance,
@@ -36,6 +50,12 @@ export interface PreviewStageHandle {
   toggleGrid: () => void;
   toggleFullscreen: () => void;
   resetPan: () => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  zoom100: () => void;
+  fitToScreen: () => void;
+  resetView: () => void;
+  setZoom: (zoom: number) => void;
   penFinishPath: () => void;
   penUndoOrDeletePoint: () => void;
   penToggleClosed: () => void;
@@ -142,6 +162,9 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   const [stageZoom, setStageZoom] = useState(1);
+  const [showZoomMenu, setShowZoomMenu] = useState(false);
+  const [isSpaceHeld, setIsSpaceHeld] = useState(false);
+  const zoomMenuRef = useRef<HTMLDivElement>(null);
   const [stageContextMenu, setStageContextMenu] = useState<{
     x: number;
     y: number;
@@ -366,10 +389,45 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [onFullscreenChange]);
 
-  const resetViewportTransform = () => {
+  const resetViewportTransform = useCallback(() => {
     setPanOffset({ x: 0, y: 0 });
     setStageZoom(1);
-  };
+  }, []);
+
+  const handleZoomStep = useCallback((direction: 'in' | 'out') => {
+    setStageZoom((prevZoom) => {
+      const nextZoom = getNextZoomPreset(prevZoom, direction);
+      setPanOffset((prevPan) =>
+        clampPanOffset(prevPan, nextZoom, stageSize.width, stageSize.height),
+      );
+      return nextZoom;
+    });
+  }, [stageSize.width, stageSize.height]);
+
+  const handleFitToScreen = useCallback(() => {
+    resetViewportTransform();
+  }, [resetViewportTransform]);
+
+  const handle100PercentZoom = useCallback(() => {
+    setStageZoom(1);
+    setPanOffset((prevPan) =>
+      clampPanOffset(prevPan, 1, stageSize.width, stageSize.height),
+    );
+  }, [stageSize.width, stageSize.height]);
+
+  const handleResetView = useCallback(() => {
+    resetViewportTransform();
+    setStageTool('select');
+  }, [resetViewportTransform]);
+
+  const handleSelectZoomPreset = useCallback((preset: number) => {
+    const nextZoom = clampPreviewZoom(preset);
+    setStageZoom(nextZoom);
+    setPanOffset((prevPan) =>
+      clampPanOffset(prevPan, nextZoom, stageSize.width, stageSize.height),
+    );
+    setShowZoomMenu(false);
+  }, [stageSize.width, stageSize.height]);
 
   useImperativeHandle(
     ref,
@@ -377,13 +435,113 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
       toggleGrid: () => setShowGrid((v) => !v),
       toggleFullscreen,
       resetPan: resetViewportTransform,
+      zoomIn: () => handleZoomStep('in'),
+      zoomOut: () => handleZoomStep('out'),
+      zoom100: handle100PercentZoom,
+      fitToScreen: handleFitToScreen,
+      resetView: handleResetView,
+      setZoom: (zoom: number) => {
+        const nextZoom = clampPreviewZoom(zoom);
+        setStageZoom(nextZoom);
+        setPanOffset((prevPan) =>
+          clampPanOffset(prevPan, nextZoom, stageSize.width, stageSize.height),
+        );
+      },
       penFinishPath: () => penRef.current?.finishPath(),
       penUndoOrDeletePoint: () => penRef.current?.undoOrDeletePoint(),
       penToggleClosed: () => penRef.current?.toggleClosed(),
       penInsertPoint: () => penRef.current?.insertPoint(),
     }),
-    [],
+    [handleZoomStep, handleFitToScreen, handle100PercentZoom, handleResetView, resetViewportTransform, stageSize.width, stageSize.height],
   );
+
+  // Close zoom dropdown on outside click
+  useEffect(() => {
+    if (!showZoomMenu) return;
+    const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
+      if (zoomMenuRef.current && !zoomMenuRef.current.contains(e.target as Node)) {
+        setShowZoomMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+    };
+  }, [showZoomMenu]);
+
+  // Hold Spacebar for temporary Hand / Pan tool
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (!e.repeat) {
+          setIsSpaceHeld(true);
+        }
+      }
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setIsSpaceHeld(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
+  }, []);
+
+  // Mouse wheel zoom toward cursor
+  useEffect(() => {
+    const wrapper = stageWrapperRef.current;
+    if (!wrapper) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = wrapper.getBoundingClientRect();
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+
+      const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+
+      setStageZoom((prevZoom) => {
+        const nextZoom = clampPreviewZoom(prevZoom * factor);
+        if (Math.abs(nextZoom - prevZoom) < 0.001) return prevZoom;
+
+        setPanOffset((prevPan) => {
+          const pointerOffsetFromCenter = {
+            x: cursorX - rect.width / 2,
+            y: cursorY - rect.height / 2,
+          };
+          const nextPan = computeZoomTowardPoint(
+            pointerOffsetFromCenter,
+            prevPan,
+            prevZoom,
+            nextZoom,
+          );
+          return clampPanOffset(nextPan, nextZoom, stageSize.width, stageSize.height);
+        });
+
+        return nextZoom;
+      });
+    };
+
+    wrapper.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      wrapper.removeEventListener('wheel', handleWheel);
+    };
+  }, [stageSize.width, stageSize.height]);
 
   const clearTouchLongPress = () => {
     window.clearTimeout(touchLongPressTimerRef.current);
@@ -413,15 +571,37 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Never initiate selection drag on right-click, secondary-click, or middle-click.
+    if (stageContextMenu) setStageContextMenu(null);
+    if (penMode !== 'none') return;
+
+    const isMiddleMouse = e.pointerType === 'mouse' && e.button === 1;
+    const isHandMode = stageTool === 'hand' || isSpaceHeld || isMiddleMouse;
+
+    if (isHandMode) {
+      if (e.pointerType === 'mouse') {
+        e.preventDefault();
+      }
+      panDragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        originX: panOffset.x,
+        originY: panOffset.y,
+      };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer capture failure
+      }
+      return;
+    }
+
+    // Never initiate selection drag on right-click, secondary-click, or non-primary clicks.
     if (
       e.pointerType === 'mouse' &&
       (e.button !== 0 || (e.buttons & 2) !== 0 || (e.ctrlKey && e.button === 0))
     ) {
       return;
     }
-    if (stageContextMenu) setStageContextMenu(null);
-    if (penMode !== 'none') return;
 
     if (e.pointerType === 'touch') {
       activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -446,21 +626,6 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
           hitLayerId,
         });
       }, 480);
-    }
-
-    if (stageTool === 'hand') {
-      panDragRef.current = {
-        startX: e.clientX,
-        startY: e.clientY,
-        originX: panOffset.x,
-        originY: panOffset.y,
-      };
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // ignore synthetic pointer capture failure
-      }
-      return;
     }
 
     const engine = engineRef.current;
@@ -534,10 +699,15 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
     }
 
     if (panDragRef.current) {
-      setPanOffset({
-        x: panDragRef.current.originX + (e.clientX - panDragRef.current.startX),
-        y: panDragRef.current.originY + (e.clientY - panDragRef.current.startY),
-      });
+      const nextX = panDragRef.current.originX + (e.clientX - panDragRef.current.startX);
+      const nextY = panDragRef.current.originY + (e.clientY - panDragRef.current.startY);
+      const clamped = clampPanOffset(
+        { x: nextX, y: nextY },
+        stageZoom,
+        stageSize.width,
+        stageSize.height,
+      );
+      setPanOffset(clamped);
       return;
     }
 
@@ -627,6 +797,153 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
           </button>
         )}
 
+        {/* Floating Compact Preview View Controls */}
+        <div
+          data-testid="preview-view-controls"
+          className="absolute top-3 left-3 z-30 flex items-center gap-0.5 sm:gap-1 p-1 rounded-xl bg-[#0E1422]/90 backdrop-blur-md border border-[#23314C] shadow-xl text-[#93A3BD]"
+        >
+          {/* Hand / Pan Tool */}
+          <button
+            type="button"
+            data-testid="preview-hand-tool"
+            onClick={() => {
+              const next = stageTool === 'hand' ? 'select' : 'hand';
+              setStageTool(next);
+              if (next === 'hand') onChangePenMode('none');
+            }}
+            aria-label="Hand / Pan Tool (Spacebar or Middle Mouse drag)"
+            aria-pressed={stageTool === 'hand'}
+            title={tip('Hand / Pan Tool (Space or Middle-click drag)', 'tool.hand')}
+            className={`h-7 w-7 rounded-lg inline-flex items-center justify-center transition-colors ${
+              stageTool === 'hand'
+                ? 'bg-[#23E2B8] text-[#090D16] shadow-sm'
+                : 'text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338]'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-3.5 bg-[#23314C] mx-0.5" />
+
+          {/* Zoom Out */}
+          <button
+            type="button"
+            data-testid="preview-zoom-out"
+            onClick={() => handleZoomStep('out')}
+            disabled={stageZoom <= PREVIEW_ZOOM_MIN}
+            aria-label="Zoom Out"
+            title="Zoom Out (−)"
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Zoom Readout & Dropdown */}
+          <div className="relative" ref={zoomMenuRef}>
+            <button
+              type="button"
+              data-testid="preview-zoom-level"
+              onClick={() => setShowZoomMenu((v) => !v)}
+              aria-label="Zoom level presets"
+              aria-expanded={showZoomMenu}
+              title="Click to select zoom preset"
+              className="h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 font-mono text-[11px] font-medium text-[#EEF2F7] hover:bg-[#182338] transition-colors"
+            >
+              <span>{formatZoomPercentage(stageZoom)}</span>
+              <ChevronDown className="w-3 h-3 text-[#64748B]" />
+            </button>
+
+            {showZoomMenu && (
+              <div
+                data-testid="preview-zoom-menu"
+                className="absolute left-0 top-full mt-1.5 w-32 py-1 rounded-xl bg-[#0E1422] border border-[#23314C] shadow-2xl z-50 text-xs font-mono"
+              >
+                <button
+                  type="button"
+                  data-testid="preview-menu-fit"
+                  onClick={() => {
+                    handleFitToScreen();
+                    setShowZoomMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[#23E2B8] hover:bg-[#182338] flex items-center justify-between font-sans text-xs"
+                >
+                  <span>Fit to Screen</span>
+                </button>
+                <div className="h-px bg-[#182338] my-1" />
+                {PREVIEW_ZOOM_PRESETS.map((preset) => {
+                  const percent = Math.round(preset * 100);
+                  const isCurrent = Math.abs(stageZoom - preset) < 0.02;
+                  return (
+                    <button
+                      key={percent}
+                      type="button"
+                      data-testid={`preview-menu-${percent}`}
+                      onClick={() => handleSelectZoomPreset(preset)}
+                      className={`w-full text-left px-3 py-1 text-xs hover:bg-[#182338] flex items-center justify-between ${
+                        isCurrent ? 'text-[#23E2B8] font-bold bg-[#182338]/40' : 'text-[#CBD5E1]'
+                      }`}
+                    >
+                      <span>{percent}%</span>
+                      {isCurrent && <span className="w-1.5 h-1.5 rounded-full bg-[#23E2B8]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Zoom In */}
+          <button
+            type="button"
+            data-testid="preview-zoom-in"
+            onClick={() => handleZoomStep('in')}
+            disabled={stageZoom >= PREVIEW_ZOOM_MAX}
+            aria-label="Zoom In"
+            title="Zoom In (+)"
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-3.5 bg-[#23314C] mx-0.5" />
+
+          {/* Fit to Screen */}
+          <button
+            type="button"
+            data-testid="preview-fit-screen"
+            onClick={handleFitToScreen}
+            aria-label="Fit to Screen"
+            title="Fit to Screen"
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] transition-colors"
+          >
+            <Maximize className="w-3.5 h-3.5" />
+          </button>
+
+          {/* 100% Zoom */}
+          <button
+            type="button"
+            data-testid="preview-zoom-100"
+            onClick={handle100PercentZoom}
+            aria-label="100% Zoom"
+            title="100% Zoom (Actual Size)"
+            className="h-7 px-1.5 rounded-lg inline-flex items-center justify-center text-[10px] font-mono font-semibold text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] transition-colors"
+          >
+            100%
+          </button>
+
+          {/* Reset View */}
+          <button
+            type="button"
+            data-testid="preview-reset-view"
+            onClick={handleResetView}
+            aria-label="Reset View (Zoom & Pan)"
+            title="Reset View (Zoom & Pan)"
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#93A3BD] hover:text-[#EEF2F7] hover:bg-[#182338] transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         <div
           data-testid="preview-frame"
           data-ratio={project.aspectRatio}
@@ -661,7 +978,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
               ? 'cursor-crosshair'
               : penMode === 'edit'
                 ? 'cursor-default'
-                : stageTool === 'hand'
+                : stageTool === 'hand' || isSpaceHeld
                   ? 'cursor-grab active:cursor-grabbing'
                   : moveOnScreen
                     ? 'cursor-default'
@@ -825,6 +1142,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(({
             !editingMotionPath &&
             !editingStickmanJoints &&
             stageTool === 'select' &&
+            !isSpaceHeld &&
             !webglError &&
             selectedLayerObj && (
             <ObjectTransformOverlay

@@ -9,6 +9,7 @@ import {
   EyeOff,
   Film,
   Grid,
+  GripVertical,
   Image as ImageIcon,
   Layers,
   Lock,
@@ -68,6 +69,7 @@ interface MediaLibraryPanelProps {
   onToggleVisibility: (layerId: string) => void;
   onToggleLock: (layerId: string) => void;
   onMoveLayerOrder: (layerId: string, direction: 'up' | 'down') => void;
+  onReorderLayer?: (layerId: string, targetDisplaySlot: number) => void;
   onDuplicateLayer: (layerId: string) => void;
   onDeleteLayer: (layerId: string) => void;
   onChangeBackground?: (bg: ProjectBackground) => void;
@@ -112,12 +114,28 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
   onToggleVisibility,
   onToggleLock,
   onMoveLayerOrder,
+  onReorderLayer,
   onDuplicateLayer,
   onDeleteLayer,
 }) => {
   const [internalTab, setInternalTab] = useState<'media' | 'layers'>(defaultTab);
   const [search, setSearch] = useState('');
   const [objectCategory, setObjectCategory] = useState<ObjectCategory>('all');
+  const [stackDrag, setStackDrag] = useState<{
+    layerId: string;
+    fromDisplayIdx: number;
+    insertionSlot: number;
+  } | null>(null);
+  const stackRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const stackReorderRef = useRef<{
+    pointerId: number;
+    layerId: string;
+    fromDisplayIdx: number;
+    startY: number;
+    activated: boolean;
+    insertionSlot: number;
+  } | null>(null);
+  const suppressStackClickRef = useRef(false);
   const [objectSource, setObjectSource] = useState<ObjectSource>('default');
   const [pictureSize, setPictureSize] = useState<'small' | 'big'>('small');
   const [customObjects, setCustomObjects] = useState<DesignObjectItem[]>(() => loadCustomObjects());
@@ -730,19 +748,139 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
                 layer.id === selectedLayerId || Boolean(selectedLayerIds?.includes(layer.id));
               const isTop = dispIndex === 0;
               const isBottom = dispIndex === displayLayers.length - 1;
+              const isDragged = stackDrag?.layerId === layer.id;
+              const showInsertTop =
+                stackDrag !== null &&
+                stackDrag.insertionSlot === dispIndex &&
+                stackDrag.fromDisplayIdx !== dispIndex &&
+                stackDrag.fromDisplayIdx !== dispIndex - 1;
+              const showInsertBottom =
+                stackDrag !== null &&
+                dispIndex === displayLayers.length - 1 &&
+                stackDrag.insertionSlot === displayLayers.length &&
+                stackDrag.fromDisplayIdx !== displayLayers.length - 1;
+
+              const beginStackDrag = (e: React.PointerEvent<HTMLElement>, immediate: boolean) => {
+                if (!onReorderLayer) return;
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.stopPropagation();
+                const pointerId = e.pointerId;
+                const captureEl = e.currentTarget;
+                stackReorderRef.current = {
+                  pointerId,
+                  layerId: layer.id,
+                  fromDisplayIdx: dispIndex,
+                  startY: e.clientY,
+                  activated: immediate,
+                  insertionSlot: dispIndex,
+                };
+                if (immediate) {
+                  setStackDrag({
+                    layerId: layer.id,
+                    fromDisplayIdx: dispIndex,
+                    insertionSlot: dispIndex,
+                  });
+                }
+                try {
+                  captureEl.setPointerCapture(pointerId);
+                } catch {
+                  // ignore
+                }
+                const computeSlot = (cy: number) => {
+                  for (let i = 0; i < displayLayers.length; i++) {
+                    const rowEl = stackRowRefs.current[displayLayers[i].id];
+                    if (!rowEl) continue;
+                    const rect = rowEl.getBoundingClientRect();
+                    if (cy < rect.top + rect.height * 0.5) return i;
+                  }
+                  return displayLayers.length;
+                };
+                const handleMove = (ev: PointerEvent) => {
+                  if (ev.pointerId !== pointerId) return;
+                  const drag = stackReorderRef.current;
+                  if (!drag) return;
+                  if (!drag.activated) {
+                    if (Math.abs(ev.clientY - drag.startY) < 6) return;
+                    drag.activated = true;
+                    suppressStackClickRef.current = true;
+                  }
+                  if (ev.pointerType === 'touch' && ev.cancelable) ev.preventDefault();
+                  const slot = computeSlot(ev.clientY);
+                  drag.insertionSlot = slot;
+                  setStackDrag({
+                    layerId: drag.layerId,
+                    fromDisplayIdx: drag.fromDisplayIdx,
+                    insertionSlot: slot,
+                  });
+                };
+                const finish = (ev: PointerEvent) => {
+                  if (ev.pointerId !== pointerId) return;
+                  window.removeEventListener('pointermove', handleMove);
+                  window.removeEventListener('pointerup', finish);
+                  window.removeEventListener('pointercancel', finish);
+                  const drag = stackReorderRef.current;
+                  stackReorderRef.current = null;
+                  setStackDrag(null);
+                  if (drag?.activated) {
+                    onReorderLayer(drag.layerId, drag.insertionSlot);
+                    window.setTimeout(() => {
+                      suppressStackClickRef.current = false;
+                    }, 120);
+                  }
+                };
+                window.addEventListener('pointermove', handleMove, { passive: false });
+                window.addEventListener('pointerup', finish);
+                window.addEventListener('pointercancel', finish);
+              };
+
               return (
                 <div
                   key={layer.id}
-                  className={`group rounded-lg border px-2 py-1.5 flex items-center gap-2 transition-colors ${
-                    isSelected
-                      ? 'bg-[#182338] border-[#23E2B8]/70'
-                      : 'bg-[#121A2B] border-transparent hover:border-[#23314C]'
+                  ref={(el) => {
+                    stackRowRefs.current[layer.id] = el;
+                  }}
+                  data-testid={`stack-layer-row-${layer.id}`}
+                  className={`relative group rounded-lg border px-1.5 py-1.5 flex items-center gap-1.5 transition-colors ${
+                    isDragged
+                      ? 'opacity-45 bg-[#1B2A46] border-[#23E2B8]'
+                      : isSelected
+                        ? 'bg-[#182338] border-[#23E2B8]/70'
+                        : 'bg-[#121A2B] border-transparent hover:border-[#23314C]'
                   }`}
                 >
+                  {showInsertTop && (
+                    <div
+                      data-testid="stack-reorder-insertion-indicator"
+                      aria-hidden="true"
+                      className="absolute left-0 right-0 -top-[2px] h-[3px] bg-[#23E2B8] z-30 pointer-events-none"
+                    />
+                  )}
+                  {showInsertBottom && (
+                    <div
+                      data-testid="stack-reorder-insertion-indicator"
+                      aria-hidden="true"
+                      className="absolute left-0 right-0 -bottom-[2px] h-[3px] bg-[#23E2B8] z-30 pointer-events-none"
+                    />
+                  )}
+                  {onReorderLayer && (
+                    <button
+                      type="button"
+                      data-testid={`stack-row-handle-${layer.id}`}
+                      aria-label={`Drag to reorder ${layer.name}`}
+                      onPointerDown={(e) => beginStackDrag(e, true)}
+                      className="p-0.5 rounded text-[#5E708F] hover:text-[#23E2B8] cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={(e) => onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey)}
-                    className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                    onPointerDown={(e) => beginStackDrag(e, false)}
+                    onClick={(e) => {
+                      if (suppressStackClickRef.current) return;
+                      onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey);
+                    }}
+                    className="flex-1 min-w-0 flex items-center gap-2 text-left touch-none select-none"
                   >
                     <span className="text-[#93A3BD] shrink-0">
                       {layer.type === 'text' ? (

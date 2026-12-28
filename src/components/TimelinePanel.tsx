@@ -4,6 +4,7 @@ import {
   Camera,
   Diamond,
   Film,
+  GripVertical,
   Image as ImageIcon,
   Layers,
   Magnet,
@@ -37,6 +38,12 @@ import {
   type ClipDragPatch,
 } from '../engine/timelineMath';
 import { computeTwoFingerMidpointAndDistance, exceedsTouchThreshold } from '../engine/touchGestures';
+import {
+  TRANSITION_DND_MIME,
+  getActiveTransitionDragPayload,
+  getTransitionPresetMeta,
+  type TransitionDropPayload,
+} from '../engine/transitions';
 import type {
   CameraAnimatableProperty,
   EasingType,
@@ -98,6 +105,12 @@ interface TimelinePanelProps {
     bezier?: BezierTuple,
   ) => void;
   onUpdateClipRange: (layerId: string, patch: ClipDragPatch, commit: boolean) => void;
+  onReorderLayer?: (layerId: string, targetDisplaySlot: number) => void;
+  onDropTransitionOnClip?: (
+    layerId: string,
+    payload: TransitionDropPayload,
+    zone?: 'in' | 'out' | 'full',
+  ) => void;
   onAddKeyframeAtPlayhead: () => void;
   onSplitLayer?: () => void;
   onChangeDuration: (duration: number) => void;
@@ -154,6 +167,8 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       onDeleteKeyframe,
       onUpdateKeyframeEasing,
       onUpdateClipRange,
+      onReorderLayer,
+      onDropTransitionOnClip,
       onAddKeyframeAtPlayhead,
       onSplitLayer,
       onChangeDuration,
@@ -181,6 +196,17 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
     const [settingsModalOpen, setSettingsModalOpen] = useState(false);
     const [isMiddlePanning, setIsMiddlePanning] = useState(false);
     const [isTouchDragging, setIsTouchDragging] = useState(false);
+    const [reorderDrag, setReorderDrag] = useState<{
+      layerId: string;
+      layerName: string;
+      fromDisplayIdx: number;
+      insertionSlot: number;
+      pointerY: number;
+    } | null>(null);
+    const [transitionDropHighlight, setTransitionDropHighlight] = useState<{
+      layerId: string;
+      zone: 'in' | 'out' | 'full';
+    } | null>(null);
     const [labelColW, setLabelColW] = useState(() =>
       typeof window !== 'undefined' && window.innerWidth < 640 ? 112 : 148,
     );
@@ -198,6 +224,18 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
     const scrubStateRef = useRef<{ pointerId: number } | null>(null);
     const clipDragRef = useRef<ActiveClipDrag | null>(null);
     const windowDragCleanupRef = useRef<(() => void) | null>(null);
+    const layerRowRefs = useRef<Record<string, HTMLDivElement | null>>({});
+    const rowReorderRef = useRef<{
+      pointerId: number;
+      layerId: string;
+      layerName: string;
+      fromDisplayIdx: number;
+      startX: number;
+      startY: number;
+      activated: boolean;
+      insertionSlot: number;
+    } | null>(null);
+    const suppressLabelClickRef = useRef(false);
     const panDragRef = useRef<{
       startX: number;
       startY: number;
@@ -398,6 +436,142 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
       if (delta !== 0) {
         scroller.scrollLeft = Math.max(0, scroller.scrollLeft + delta);
       }
+    };
+
+    const computeLayerInsertionSlot = (clientY: number): number => {
+      for (let i = 0; i < orderedLayers.length; i++) {
+        const el = layerRowRefs.current[orderedLayers[i].id];
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (clientY < rect.top + rect.height * 0.5) {
+          return i;
+        }
+      }
+      return orderedLayers.length;
+    };
+
+    const applyVerticalEdgeAutoScroll = (clientY: number) => {
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      const rect = scroller.getBoundingClientRect();
+      if (clientY < rect.top + 38) {
+        scroller.scrollTop = Math.max(0, scroller.scrollTop - 10);
+      } else if (clientY > rect.bottom - 24) {
+        scroller.scrollTop += 10;
+      }
+    };
+
+    const beginLayerRowReorder = (
+      e: React.PointerEvent<HTMLElement>,
+      layer: Layer,
+      dispIndex: number,
+      immediate: boolean,
+    ) => {
+      if (!onReorderLayer) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.pointerType === 'touch' && scrollerTouchPointersRef.current.size >= 2) return;
+      e.stopPropagation();
+
+      const pointerId = e.pointerId;
+      const captureEl = e.currentTarget;
+      const initialSlot = dispIndex;
+
+      rowReorderRef.current = {
+        pointerId,
+        layerId: layer.id,
+        layerName: layer.name,
+        fromDisplayIdx: dispIndex,
+        startX: e.clientX,
+        startY: e.clientY,
+        activated: immediate,
+        insertionSlot: initialSlot,
+      };
+
+      if (immediate) {
+        cancelTouchHold();
+        if (e.pointerType === 'touch') setIsTouchDragging(true);
+        setReorderDrag({
+          layerId: layer.id,
+          layerName: layer.name,
+          fromDisplayIdx: dispIndex,
+          insertionSlot: initialSlot,
+          pointerY: e.clientY,
+        });
+      }
+
+      try {
+        captureEl.setPointerCapture(pointerId);
+      } catch {
+        // ignore
+      }
+
+      registerWindowPointerListeners(
+        pointerId,
+        (ev) => {
+          const drag = rowReorderRef.current;
+          if (!drag || drag.pointerId !== ev.pointerId) return;
+          const dy = Math.abs(ev.clientY - drag.startY);
+          const dx = Math.abs(ev.clientX - drag.startX);
+
+          if (!drag.activated) {
+            if (dy < 6 || dy < dx * 0.9) return;
+            drag.activated = true;
+            suppressLabelClickRef.current = true;
+            suppressTrackClickRef.current = true;
+            cancelTouchHold();
+            if (ev.pointerType === 'touch') setIsTouchDragging(true);
+          }
+
+          applyVerticalEdgeAutoScroll(ev.clientY);
+          const slot = computeLayerInsertionSlot(ev.clientY);
+          drag.insertionSlot = slot;
+          setReorderDrag({
+            layerId: drag.layerId,
+            layerName: drag.layerName,
+            fromDisplayIdx: drag.fromDisplayIdx,
+            insertionSlot: slot,
+            pointerY: ev.clientY,
+          });
+        },
+        () => {
+          const drag = rowReorderRef.current;
+          rowReorderRef.current = null;
+          setReorderDrag(null);
+          setIsTouchDragging(false);
+          if (drag?.activated) {
+            onReorderLayer(drag.layerId, drag.insertionSlot);
+            window.setTimeout(() => {
+              suppressLabelClickRef.current = false;
+              suppressTrackClickRef.current = false;
+            }, 140);
+          }
+        },
+        captureEl,
+      );
+    };
+
+    const resolveDropPayload = (e: React.DragEvent): TransitionDropPayload | null => {
+      const raw = e.dataTransfer?.getData(TRANSITION_DND_MIME);
+      if (raw) {
+        try {
+          return JSON.parse(raw) as TransitionDropPayload;
+        } catch {
+          // fallback
+        }
+      }
+      return getActiveTransitionDragPayload();
+    };
+
+    const resolveDropZone = (
+      e: React.DragEvent<HTMLElement>,
+      payload: TransitionDropPayload | null,
+    ): 'in' | 'out' | 'full' => {
+      if (payload?.mode === 'combined' || payload?.mode === 'between') return 'full';
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      if (payload?.mode === 'in' && payload.type !== 'none') return relX <= rect.width * 0.55 ? 'in' : 'out';
+      if (payload?.mode === 'out' && payload.type !== 'none') return relX >= rect.width * 0.45 ? 'out' : 'in';
+      return relX <= rect.width * 0.5 ? 'in' : 'out';
     };
 
     const handleRulerPointerDown = (e: React.PointerEvent<HTMLElement>) => {
@@ -792,7 +966,26 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
           const state = latestDragStateRef.current;
           const deltaSeconds = dx / Math.max(0.5, state.pxPerSec);
 
-          const snapTargets = [0, state.currentTime, drag.baseDuration];
+          if (drag.handle === 'move' && onReorderLayer) {
+            applyVerticalEdgeAutoScroll(ev.clientY);
+            const slot = computeLayerInsertionSlot(ev.clientY);
+            const fromIdx = orderedLayers.findIndex((l) => l.id === drag.layerId);
+            setReorderDrag({
+              layerId: drag.layerId,
+              layerName: drag.baseLayer.name,
+              fromDisplayIdx: fromIdx >= 0 ? fromIdx : 0,
+              insertionSlot: slot,
+              pointerY: ev.clientY,
+            });
+          }
+
+          const otherLayerPoints: number[] = [];
+          project.layers.forEach((l) => {
+            if (l.id !== drag.layerId) {
+              otherLayerPoints.push(l.inPoint, l.outPoint);
+            }
+          });
+          const snapTargets = [0, state.currentTime, drag.baseDuration, ...otherLayerPoints];
           const snapThresholdSec = state.snapEnabled
             ? Math.min(0.25, 8 / Math.max(1, state.pxPerSec))
             : 0;
@@ -828,7 +1021,12 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
         () => {
           cancelTouchHold();
           const drag = clipDragRef.current;
+          const activeReorder = reorderDrag;
+          setReorderDrag(null);
           setIsTouchDragging(false);
+          if (activeReorder && onReorderLayer) {
+            onReorderLayer(activeReorder.layerId, activeReorder.insertionSlot);
+          }
           if (!drag) return;
           if (drag.changed) {
             latestDragStateRef.current.onUpdateClipRange(drag.layerId, drag.latestPatch, true);
@@ -1289,8 +1487,19 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
               </div>
 
               {/* Layer Tracks */}
-              {orderedLayers.map((layer) => {
+              {orderedLayers.map((layer, dispIndex) => {
                 const isSelected = activeSelectedSet.has(layer.id);
+                const isBeingReordered = reorderDrag?.layerId === layer.id;
+                const showInsertTop =
+                  reorderDrag !== null &&
+                  reorderDrag.insertionSlot === dispIndex &&
+                  reorderDrag.fromDisplayIdx !== dispIndex &&
+                  reorderDrag.fromDisplayIdx !== dispIndex - 1;
+                const showInsertBottom =
+                  reorderDrag !== null &&
+                  dispIndex === orderedLayers.length - 1 &&
+                  reorderDrag.insertionSlot === orderedLayers.length &&
+                  reorderDrag.fromDisplayIdx !== orderedLayers.length - 1;
                 const clipDuration = Math.max(0, layer.outPoint - layer.inPoint);
                 const clipPx = Math.max(18, clipDuration * pxPerSec);
                 const videoSourceSpan =
@@ -1313,56 +1522,128 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                       ? `${formatDurationCompact(clipDuration)} · Muted`
                       : formatDurationCompact(clipDuration);
 
+                const inTransActive =
+                  layer.type !== 'audio' &&
+                  Boolean(layer.transition?.inType && layer.transition.inType !== 'none');
+                const outTransActive =
+                  layer.type !== 'audio' &&
+                  Boolean(layer.transition?.outType && layer.transition.outType !== 'none');
+                const activeDropZone =
+                  transitionDropHighlight?.layerId === layer.id
+                    ? transitionDropHighlight.zone
+                    : null;
+
                 return (
                   <div
                     key={layer.id}
-                    className={`flex shrink-0 ${rowHeightClass} scroll-mt-8 border-b border-[#1A253B] transition-colors ${
-                      isSelected ? 'bg-[#162136]' : 'bg-[#0E1422] hover:bg-[#121A2B]'
+                    ref={(el) => {
+                      layerRowRefs.current[layer.id] = el;
+                    }}
+                    data-testid={`timeline-layer-row-${layer.id}`}
+                    data-display-index={dispIndex}
+                    className={`relative flex shrink-0 ${rowHeightClass} scroll-mt-8 border-b border-[#1A253B] transition-colors ${
+                      isBeingReordered
+                        ? 'opacity-45 bg-[#1B2A46] ring-1 ring-inset ring-[#23E2B8]/70'
+                        : isSelected
+                          ? 'bg-[#162136]'
+                          : 'bg-[#0E1422] hover:bg-[#121A2B]'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={(e) =>
-                        onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey)
-                      }
+                    {showInsertTop && (
+                      <div
+                        data-testid="layer-reorder-insertion-indicator"
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 -top-[1.5px] h-[3px] bg-[#23E2B8] z-40 pointer-events-none shadow-[0_0_8px_rgba(35,226,184,0.9)]"
+                      >
+                        <span className="absolute left-1 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-[#23E2B8] border border-[#090D16]" />
+                      </div>
+                    )}
+                    {showInsertBottom && (
+                      <div
+                        data-testid="layer-reorder-insertion-indicator"
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 -bottom-[1.5px] h-[3px] bg-[#23E2B8] z-40 pointer-events-none shadow-[0_0_8px_rgba(35,226,184,0.9)]"
+                      >
+                        <span className="absolute left-1 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rotate-45 bg-[#23E2B8] border border-[#090D16]" />
+                      </div>
+                    )}
+
+                    <div
                       style={{ width: `${labelColW}px` }}
-                      className={`sticky left-0 z-10 shrink-0 border-r border-[#23314C] px-2 sm:px-3 flex items-center gap-1.5 text-xs text-left truncate ${
+                      className={`sticky left-0 z-10 shrink-0 border-r border-[#23314C] flex items-center min-w-0 ${
                         isSelected
                           ? 'bg-[#162136] text-[#EEF2F7] font-medium'
                           : 'bg-[#0E1422] text-[#CBD5E1]'
                       }`}
                     >
-                      {layer.type === 'text' ? (
-                        <Type className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
-                      ) : layer.type === 'shape' ? (
-                        <Diamond className="w-3.5 h-3.5 text-[#F59E22] shrink-0" />
-                      ) : layer.type === 'video' ? (
-                        <Film className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
-                      ) : layer.type === 'audio' ? (
-                        <Music className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
-                      ) : layer.type === 'composition' ? (
-                        <Layers className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
-                      ) : layer.type === 'stickman' ? (
-                        <PersonStanding className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
-                      ) : (
-                        <ImageIcon className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
-                      )}
-                      <span className="truncate">{layer.name}</span>
-                      {layer.groupId && (
-                        <span
-                          title="Grouped layer"
-                          className="ml-auto shrink-0 px-1 rounded bg-[#23E2B8]/15 text-[#23E2B8] font-mono text-[9px] leading-tight"
+                      {onReorderLayer && (
+                        <button
+                          type="button"
+                          data-testid={`layer-row-handle-${layer.id}`}
+                          aria-label={`Drag to reorder ${layer.name}`}
+                          title="Drag vertically to reorder layer"
+                          onPointerDown={(e) => beginLayerRowReorder(e, layer, dispIndex, true)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="h-full px-1 sm:px-1.5 flex items-center justify-center text-[#5E708F] hover:text-[#23E2B8] cursor-grab active:cursor-grabbing touch-none select-none shrink-0"
                         >
-                          GRP
-                        </span>
+                          <GripVertical className="w-3.5 h-3.5" />
+                        </button>
                       )}
-                    </button>
+                      <button
+                        type="button"
+                        data-testid={`timeline-layer-label-${layer.id}`}
+                        onPointerDown={(e) => beginLayerRowReorder(e, layer, dispIndex, false)}
+                        onClick={(e) => {
+                          if (suppressLabelClickRef.current) return;
+                          onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey);
+                        }}
+                        className="flex-1 min-w-0 h-full pr-2 pl-0.5 flex items-center gap-1.5 text-xs text-left truncate touch-none select-none"
+                      >
+                        {layer.type === 'text' ? (
+                          <Type className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
+                        ) : layer.type === 'shape' ? (
+                          <Diamond className="w-3.5 h-3.5 text-[#F59E22] shrink-0" />
+                        ) : layer.type === 'video' ? (
+                          <Film className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                        ) : layer.type === 'audio' ? (
+                          <Music className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
+                        ) : layer.type === 'composition' ? (
+                          <Layers className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                        ) : layer.type === 'stickman' ? (
+                          <PersonStanding className="w-3.5 h-3.5 text-[#23E2B8] shrink-0" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5 text-[#7DD3FC] shrink-0" />
+                        )}
+                        <span className="truncate">{layer.name}</span>
+                        {layer.groupId && (
+                          <span
+                            title="Grouped layer"
+                            className="ml-auto shrink-0 px-1 rounded bg-[#23E2B8]/15 text-[#23E2B8] font-mono text-[9px] leading-tight"
+                          >
+                            GRP
+                          </span>
+                        )}
+                      </button>
+                    </div>
 
                     <div
                       style={{ width: `${trackWidth}px` }}
+                      data-testid={`timeline-layer-track-${layer.id}`}
                       className="relative shrink-0"
+                      onPointerDown={(e) => {
+                        const target = e.target as HTMLElement;
+                        if (target.closest('[data-clip-bar="true"]') || target.closest('button')) return;
+                        beginLayerRowReorder(e, layer, dispIndex, false);
+                      }}
                       onClick={(e) => {
-                        if (e.button !== 0 || clipDragRef.current || suppressTrackClickRef.current) return;
+                        if (
+                          e.button !== 0 ||
+                          clipDragRef.current ||
+                          suppressTrackClickRef.current ||
+                          suppressLabelClickRef.current
+                        ) {
+                          return;
+                        }
                         onSelectLayer(layer.id, e.shiftKey || e.metaKey || e.ctrlKey);
                         onSeek(clientXToTime(e.clientX, e.currentTarget));
                       }}
@@ -1373,7 +1654,7 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                         className="absolute top-0 bottom-0 w-px bg-[#23E2B8]/25 pointer-events-none"
                       />
 
-                      {/* Draggable Clip Bar with Left & Right Resize Handles */}
+                      {/* Draggable Clip Bar with Left & Right Resize Handles + Transition Drop Target */}
                       <div
                         data-testid={`clip-bar-${layer.id}`}
                         data-clip-bar="true"
@@ -1384,6 +1665,36 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                         }}
                         onPointerDown={(e) => beginClipDrag(e, layer, 'move')}
                         onClick={(e) => e.stopPropagation()}
+                        onDragOver={(e) => {
+                          if (layer.type === 'audio' || !onDropTransitionOnClip) return;
+                          const payload = resolveDropPayload(e);
+                          const hasMime = e.dataTransfer?.types?.includes(TRANSITION_DND_MIME);
+                          if (!payload && !hasMime) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'copy';
+                          const zone = resolveDropZone(e, payload);
+                          if (
+                            transitionDropHighlight?.layerId !== layer.id ||
+                            transitionDropHighlight.zone !== zone
+                          ) {
+                            setTransitionDropHighlight({ layerId: layer.id, zone });
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (transitionDropHighlight?.layerId === layer.id) {
+                            setTransitionDropHighlight(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          setTransitionDropHighlight(null);
+                          if (layer.type === 'audio' || !onDropTransitionOnClip) return;
+                          const payload = resolveDropPayload(e);
+                          if (!payload) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const zone = resolveDropZone(e, payload);
+                          onDropTransitionOnClip(layer.id, payload, zone);
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -1412,8 +1723,21 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                                   : isSelected
                                     ? 'bg-[#1C2F66]/80 border-[#23E2B8]/75'
                                     : 'bg-[#182338] border-[#2A3B59]'
-                        } ${layer.visible ? '' : 'opacity-40'}`}
+                        } ${layer.visible ? '' : 'opacity-40'} ${
+                          activeDropZone ? 'ring-2 ring-[#23E2B8]' : ''
+                        }`}
                       >
+                        {/* Drop Zone Visual Overlay */}
+                        {activeDropZone === 'in' && (
+                          <div className="absolute inset-y-0 left-0 w-1/2 bg-[#23E2B8]/35 border-r border-[#23E2B8] pointer-events-none z-[7]" />
+                        )}
+                        {activeDropZone === 'out' && (
+                          <div className="absolute inset-y-0 right-0 w-1/2 bg-[#F59E22]/35 border-l border-[#F59E22] pointer-events-none z-[7]" />
+                        )}
+                        {activeDropZone === 'full' && (
+                          <div className="absolute inset-0 bg-[#23E2B8]/30 pointer-events-none z-[7]" />
+                        )}
+
                         {/* Audio waveform bars inside audio clip */}
                         {layer.type === 'audio' && (
                           <div
@@ -1442,10 +1766,31 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
                           />
                         )}
 
+                        {/* Active In / Out Transition Badges */}
+                        {inTransActive && layer.transition && (
+                          <span
+                            data-testid={`clip-trans-in-${layer.id}`}
+                            title={`In: ${getTransitionPresetMeta(layer.transition.inType).label} (${layer.transition.inDuration.toFixed(1)}s)`}
+                            className="relative z-[2] ml-3 px-1 rounded bg-[#23E2B8]/25 border border-[#23E2B8]/60 text-[8px] font-mono uppercase text-[#23E2B8] leading-tight shrink-0 pointer-events-none"
+                          >
+                            In:{getTransitionPresetMeta(layer.transition.inType).label.split(' ')[0]}
+                          </span>
+                        )}
+
                         {/* Clip duration label when wide enough */}
                         {clipPx >= 56 && (
-                          <span className="relative z-[1] px-3.5 text-[10px] font-mono tabular-nums text-[#E2E8F0]/90 truncate pointer-events-none">
+                          <span className="relative z-[1] px-2 text-[10px] font-mono tabular-nums text-[#E2E8F0]/90 truncate pointer-events-none">
                             {clipLabel}
+                          </span>
+                        )}
+
+                        {outTransActive && layer.transition && (
+                          <span
+                            data-testid={`clip-trans-out-${layer.id}`}
+                            title={`Out: ${getTransitionPresetMeta(layer.transition.outType).label} (${layer.transition.outDuration.toFixed(1)}s)`}
+                            className="relative z-[2] ml-auto mr-3 px-1 rounded bg-[#F59E22]/25 border border-[#F59E22]/60 text-[8px] font-mono uppercase text-[#F59E22] leading-tight shrink-0 pointer-events-none"
+                          >
+                            Out:{getTransitionPresetMeta(layer.transition.outType).label.split(' ')[0]}
                           </span>
                         )}
 
@@ -1613,6 +1958,21 @@ export const TimelinePanel = forwardRef<TimelinePanelHandle, TimelinePanelProps>
             onFitView={handleFit}
             onClose={() => setSettingsModalOpen(false)}
           />
+        )}
+
+        {/* Floating Reorder Drag Ghost */}
+        {reorderDrag && (
+          <div
+            data-testid="layer-reorder-ghost"
+            style={{
+              left: '16px',
+              top: `${Math.max(12, reorderDrag.pointerY - 18)}px`,
+            }}
+            className="fixed z-50 pointer-events-none px-2.5 py-1 rounded-lg bg-[#090D16]/95 border border-[#23E2B8] shadow-xl text-[11px] font-medium text-[#EEF2F7] inline-flex items-center gap-1.5"
+          >
+            <GripVertical className="w-3 h-3 text-[#23E2B8]" />
+            <span>Move: {reorderDrag.layerName}</span>
+          </div>
         )}
 
         {/* Live Floating Duration Tooltip While Dragging Clip Handles */}

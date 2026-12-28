@@ -105,6 +105,10 @@ interface LayerShaderUniforms {
   uTransitionActive: THREE.IUniform<number>;
   uTransitionCode: THREE.IUniform<number>;
   uTransitionProgress: THREE.IUniform<number>;
+  uTransitionDirection: THREE.IUniform<number>;
+  uTransitionIntensity: THREE.IUniform<number>;
+  uTransitionFlash: THREE.IUniform<number>;
+  uTransitionLightLeak: THREE.IUniform<number>;
   uMaskEnabled: THREE.IUniform<number>;
   uMaskType: THREE.IUniform<number>;
   uMaskPos: THREE.IUniform<THREE.Vector2>;
@@ -127,6 +131,7 @@ interface ShadowShaderUniforms {
   uTransitionActive: THREE.IUniform<number>;
   uTransitionCode: THREE.IUniform<number>;
   uTransitionProgress: THREE.IUniform<number>;
+  uTransitionDirection: THREE.IUniform<number>;
   uMaskEnabled: THREE.IUniform<number>;
   uMaskType: THREE.IUniform<number>;
   uMaskPos: THREE.IUniform<THREE.Vector2>;
@@ -205,6 +210,10 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uTransitionActive;
   uniform float uTransitionCode;
   uniform float uTransitionProgress;
+  uniform float uTransitionDirection;
+  uniform float uTransitionIntensity;
+  uniform float uTransitionFlash;
+  uniform float uTransitionLightLeak;
   uniform float uMaskEnabled;
   uniform float uMaskType;
   uniform vec2 uMaskPos;
@@ -278,6 +287,15 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
       sUv = clamp(sUv, 0.001, 0.999);
     }
 
+    // 0b. Transition Glitch horizontal UV slicing + chromatic separation
+    if (uTransitionActive > 0.5 && uTransitionCode > 14.5 && uTransitionCode < 15.5) {
+      float remG = 1.0 - uTransitionProgress;
+      float band = floor(sUv.y * 18.0 + floor(uTime * 28.0));
+      float hVal = fract(sin(band * 91.7 + uTransitionProgress * 41.3) * 43758.5453) - 0.5;
+      float sliceShift = hVal * remG * 0.22 * max(0.25, uTransitionIntensity);
+      sUv.x = clamp(sUv.x + sliceShift, 0.001, 0.999);
+    }
+
     float totalBlurPx = uBlur * 1.45 + uDofBlur;
     vec4 tex = sampleBlurred(sUv, totalBlurPx);
 
@@ -292,14 +310,18 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
       tex = mix(tex, mAcc, clamp(uMotionBlur * 1.15, 0.0, 1.0));
     }
 
-    // Chromatic Aberration RGB Split
-    if (uChromatic > 0.005) {
-      vec2 caShift = vec2(cos(uChromaticAngle), sin(uChromaticAngle)) * (uChromatic * 0.022);
+    // Chromatic Aberration RGB Split (amplified during Glitch transitions)
+    float glitchCa = (uTransitionActive > 0.5 && uTransitionCode > 14.5 && uTransitionCode < 15.5)
+      ? (1.0 - uTransitionProgress) * 0.85 * max(0.3, uTransitionIntensity)
+      : 0.0;
+    float totalChromatic = uChromatic + glitchCa;
+    if (totalChromatic > 0.005) {
+      vec2 caShift = vec2(cos(uChromaticAngle), sin(uChromaticAngle)) * (totalChromatic * 0.022);
       vec4 texR = texture2D(uMap, clamp(sUv + caShift, 0.001, 0.999));
       vec4 texB = texture2D(uMap, clamp(sUv - caShift, 0.001, 0.999));
-      tex.r = mix(tex.r, texR.r, clamp(uChromatic * 1.4, 0.0, 1.0));
-      tex.b = mix(tex.b, texB.b, clamp(uChromatic * 1.4, 0.0, 1.0));
-      tex.a = max(tex.a, max(texR.a, texB.a) * 0.55 * uChromatic);
+      tex.r = mix(tex.r, texR.r, clamp(totalChromatic * 1.4, 0.0, 1.0));
+      tex.b = mix(tex.b, texB.b, clamp(totalChromatic * 1.4, 0.0, 1.0));
+      tex.a = max(tex.a, max(texR.a, texB.a) * 0.55 * clamp(totalChromatic, 0.0, 1.0));
     }
 
     float alpha = tex.a * uOpacity;
@@ -325,29 +347,40 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
 
     float outAlpha = max(alpha, glowAlpha);
 
-    // Dynamic Layer Transitions (fade, wipe, iris, glitch, dissolve)
+    // Dynamic Layer Transitions (wipe, reveal, split, radial, iris, dissolve, glitch, fade/blur/flash/lightLeak)
     if (uTransitionActive > 0.5) {
-      if (uTransitionCode > 0.5 && uTransitionCode < 1.5) {
-        outAlpha *= uTransitionProgress;
+      float p = clamp(uTransitionProgress, 0.0, 1.0);
+      if (uTransitionCode > 3.5 && uTransitionCode < 5.5) {
+        // 4 = Wipe, 5 = Reveal (directional linear sweep)
+        float coord = vUv.x;
+        if (uTransitionDirection > 0.5 && uTransitionDirection < 1.5) coord = 1.0 - vUv.x;
+        else if (uTransitionDirection > 1.5 && uTransitionDirection < 2.5) coord = 1.0 - vUv.y;
+        else if (uTransitionDirection > 2.5) coord = vUv.y;
+        float softness = (uTransitionCode > 4.5) ? 0.08 : 0.03;
+        float edge = smoothstep(p - softness, p + softness, coord);
+        outAlpha *= (1.0 - edge);
       } else if (uTransitionCode > 5.5 && uTransitionCode < 6.5) {
-        float wipeEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, vUv.x);
-        outAlpha *= (1.0 - wipeEdge);
+        // 6 = Split dual-curtain from center
+        float distC = (uTransitionDirection > 1.5 || (uTransitionDirection > 0.5 && uTransitionDirection < 1.5))
+          ? abs(vUv.y - 0.5) * 2.0
+          : abs(vUv.x - 0.5) * 2.0;
+        float sEdge = smoothstep(p - 0.035, p + 0.035, distC);
+        outAlpha *= (1.0 - sEdge);
       } else if (uTransitionCode > 6.5 && uTransitionCode < 7.5) {
-        float wipeEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, 1.0 - vUv.y);
-        outAlpha *= (1.0 - wipeEdge);
-      } else if (uTransitionCode > 7.5 && uTransitionCode < 8.5) {
-        float a = (atan(vUv.y - 0.5, vUv.x - 0.5) + 3.14159265) / 6.2831853;
-        float rEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, a);
+        // 7 = Radial Wipe (CW/CCW)
+        float ang = (atan(vUv.y - 0.5, vUv.x - 0.5) + 3.14159265) / 6.2831853;
+        if (uTransitionDirection > 0.5) ang = 1.0 - ang;
+        float rEdge = smoothstep(p - 0.03, p + 0.03, ang);
         outAlpha *= (1.0 - rEdge);
-      } else if (uTransitionCode > 9.5 && uTransitionCode < 10.5) {
+      } else if (uTransitionCode > 13.5 && uTransitionCode < 14.5) {
+        // 14 = Iris Circle
         float d = distance(vUv, vec2(0.5)) * 1.4142;
-        float irisEdge = smoothstep(uTransitionProgress - 0.03, uTransitionProgress + 0.03, d);
+        float irisEdge = smoothstep(p - 0.035, p + 0.035, d);
         outAlpha *= (1.0 - irisEdge);
-      } else if (uTransitionCode > 11.5) {
-        float n = fract(sin(dot(vUv, vec2(12.9898, 78.233))) * 43758.5453);
-        if (n > uTransitionProgress) discard;
-      } else {
-        outAlpha *= uTransitionProgress;
+      } else if (uTransitionCode > 15.5) {
+        // 16 = Noise Dissolve
+        float n = fract(sin(dot(floor(vUv * 120.0), vec2(12.9898, 78.233))) * 43758.5453);
+        if (n > p) discard;
       }
     }
 
@@ -510,6 +543,23 @@ const LAYER_FRAGMENT_SHADER = /* glsl */ `
       lin *= max(vec3(0.04), lightSum);
     }
 
+    // 2.6 Transition Flash & Cinematic Light Leak Overlay
+    if (uTransitionFlash > 0.005) {
+      lin = mix(lin, vec3(1.6), clamp(uTransitionFlash * 0.72, 0.0, 0.92));
+    }
+    if (uTransitionLightLeak > 0.005) {
+      vec2 flareOrigin = (uTransitionDirection > 0.5 && uTransitionDirection < 1.5)
+        ? vec2(0.88, 0.25)
+        : (uTransitionDirection > 1.5)
+          ? vec2(0.5, 0.15)
+          : vec2(0.14, 0.78);
+      float flareDist = length(vUv - flareOrigin);
+      float flare = (1.0 - smoothstep(0.0, 0.92, flareDist)) * uTransitionLightLeak;
+      vec3 warmAmber = vec3(1.0, 0.56, 0.14);
+      vec3 hotGold = vec3(1.0, 0.88, 0.55);
+      lin += mix(warmAmber, hotGold, clamp(1.0 - flareDist, 0.0, 1.0)) * flare * 0.85;
+    }
+
     gl_FragColor = vec4(max(lin, vec3(0.0)), outAlpha);
     #include <colorspace_fragment>
   }
@@ -525,6 +575,7 @@ const SHADOW_FRAGMENT_SHADER = /* glsl */ `
   uniform float uTransitionActive;
   uniform float uTransitionCode;
   uniform float uTransitionProgress;
+  uniform float uTransitionDirection;
   uniform float uMaskEnabled;
   uniform float uMaskType;
   uniform vec2 uMaskPos;
@@ -555,7 +606,24 @@ const SHADOW_FRAGMENT_SHADER = /* glsl */ `
 
     float outAlpha = a * uOpacity * uShadowOpacity;
     if (uTransitionActive > 0.5) {
-      outAlpha *= uTransitionProgress;
+      float p = clamp(uTransitionProgress, 0.0, 1.0);
+      if (uTransitionCode > 3.5 && uTransitionCode < 5.5) {
+        float coord = vUv.x;
+        if (uTransitionDirection > 0.5 && uTransitionDirection < 1.5) coord = 1.0 - vUv.x;
+        else if (uTransitionDirection > 1.5 && uTransitionDirection < 2.5) coord = 1.0 - vUv.y;
+        else if (uTransitionDirection > 2.5) coord = vUv.y;
+        outAlpha *= (1.0 - smoothstep(p - 0.05, p + 0.05, coord));
+      } else if (uTransitionCode > 5.5 && uTransitionCode < 6.5) {
+        float distC = (uTransitionDirection > 1.5 || (uTransitionDirection > 0.5 && uTransitionDirection < 1.5))
+          ? abs(vUv.y - 0.5) * 2.0
+          : abs(vUv.x - 0.5) * 2.0;
+        outAlpha *= (1.0 - smoothstep(p - 0.035, p + 0.035, distC));
+      } else if (uTransitionCode > 13.5 && uTransitionCode < 14.5) {
+        float d = distance(vUv, vec2(0.5)) * 1.4142;
+        outAlpha *= (1.0 - smoothstep(p - 0.035, p + 0.035, d));
+      } else {
+        outAlpha *= p;
+      }
     }
     if (uMaskEnabled > 0.5) {
       vec2 mCenter = vec2(0.5 + uMaskPos.x * 0.5, 0.5 - uMaskPos.y * 0.5);
@@ -590,6 +658,7 @@ function buildShadowShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMa
     uTransitionActive: { value: 0 },
     uTransitionCode: { value: 0 },
     uTransitionProgress: { value: 1 },
+    uTransitionDirection: { value: 0 },
     uMaskEnabled: { value: 0 },
     uMaskType: { value: 0 },
     uMaskPos: { value: new THREE.Vector2(0, 0) },
@@ -667,6 +736,10 @@ function buildLayerShaderMaterial(texture: THREE.CanvasTexture): THREE.ShaderMat
     uTransitionActive: { value: 0 },
     uTransitionCode: { value: 0 },
     uTransitionProgress: { value: 1 },
+    uTransitionDirection: { value: 0 },
+    uTransitionIntensity: { value: 0.75 },
+    uTransitionFlash: { value: 0 },
+    uTransitionLightLeak: { value: 0 },
     uMaskEnabled: { value: 0 },
     uMaskType: { value: 0 },
     uMaskPos: { value: new THREE.Vector2(0, 0) },
@@ -1209,7 +1282,7 @@ export class DesignocreateRenderer {
       }
 
       node.mesh.visible = evaluated.visibleAtTime && videoActive && t.opacity * trans.opacityMultiplier > 0.1;
-      const rad = THREE.MathUtils.degToRad(t.rotation);
+      const rad = THREE.MathUtils.degToRad(t.rotation + trans.rotationDeg);
       const s = (t.scale / 100) * trans.scaleMultiplier;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
@@ -1249,6 +1322,10 @@ export class DesignocreateRenderer {
       u.uTransitionActive.value = trans.active ? 1 : 0;
       u.uTransitionCode.value = trans.shaderCode;
       u.uTransitionProgress.value = trans.progress;
+      u.uTransitionDirection.value = trans.directionCode;
+      u.uTransitionIntensity.value = trans.intensity;
+      u.uTransitionFlash.value = trans.flashBoost;
+      u.uTransitionLightLeak.value = trans.lightLeakAmount;
 
       const mask = layer.mask;
       const maskTypeMap: Record<string, number> = { rect: 0, ellipse: 1, rounded: 2, star: 3 };
@@ -1262,7 +1339,7 @@ export class DesignocreateRenderer {
       u.uMaskInvert.value = mask?.invert ? 1 : 0;
       u.uMaskOpacity.value = mask?.opacity ?? 100;
 
-      u.uBlur.value = effects.blur;
+      u.uBlur.value = effects.blur + trans.blurAmount;
       u.uDofBlur.value = dofBlurPx;
       u.uMotionBlur.value = (effects.motionBlur ?? 0) / 100;
       u.uMotionVel.value.set(mvX, mvY);
@@ -1345,6 +1422,7 @@ export class DesignocreateRenderer {
         su.uTransitionActive.value = u.uTransitionActive.value;
         su.uTransitionCode.value = u.uTransitionCode.value;
         su.uTransitionProgress.value = u.uTransitionProgress.value;
+        su.uTransitionDirection.value = u.uTransitionDirection.value;
         su.uMaskEnabled.value = u.uMaskEnabled.value;
         su.uMaskType.value = u.uMaskType.value;
         su.uMaskPos.value.copy(u.uMaskPos.value);
