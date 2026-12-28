@@ -8,7 +8,7 @@
     "prepare-web": "node prepare-web.mjs",
     "start": "node prepare-web.mjs && electron .",
     "build:win": "node prepare-web.mjs && electron-builder --win nsis --x64 --config electron-builder.yml --publish never",
-    "build:mac": "node prepare-web.mjs && electron-builder --mac dmg --x64 --arm64 --config electron-builder.yml --publish never",
+    "build:mac": "node prepare-web.mjs && (electron-builder --mac dmg --universal --arm64 --config electron-builder.yml --publish never || electron-builder --mac dmg --arm64 --config electron-builder.yml --publish never)",
     "build:linux": "node prepare-web.mjs && electron-builder --linux AppImage --x64 --config electron-builder.yml --publish never"
   },
   "trustedDependencies": [

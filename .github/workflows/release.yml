@@ -111,6 +111,19 @@ jobs:
             unset CSC_LINK CSC_KEY_PASSWORD
           fi
           ${{ matrix.build_cmd }}
+          
+          echo "=== Generated Build Artifacts ==="
+          ls -lh release/
+          
+          if [ "${{ matrix.platform }}" == "macos" ]; then
+            DMG_COUNT=$(ls -1 release/*.dmg 2>/dev/null | wc -l)
+            if [ "$DMG_COUNT" -eq 0 ]; then
+              echo "Error: macOS build finished but no .dmg files found in desktop/release!"
+              exit 1
+            fi
+            echo "Verified macOS DMG files:"
+            ls -lh release/*.dmg
+          fi
         env:
           # Optional code signing secrets (configured in GitHub Settings -> Secrets)
           CSC_LINK: ${{ secrets.CSC_LINK }}
