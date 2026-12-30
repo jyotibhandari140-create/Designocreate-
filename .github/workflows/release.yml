@@ -15,10 +15,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Verify & Build Web Bundle
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -52,22 +57,27 @@ jobs:
     name: Build Desktop (${{ matrix.platform }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows
+            arch: x64
             os: windows-latest
             build_cmd: bun run build:win
-            artifact_glob: desktop/release/*.exe
-          - platform: macos
+          - platform: macos-arm64
+            arch: arm64
             os: macos-15
-            build_cmd: bun run build:mac
-            artifact_glob: desktop/release/*.dmg
+            build_cmd: bun x electron-builder --mac dmg --arm64 --config electron-builder.yml --publish never
+          - platform: macos-x64
+            arch: x64
+            os: macos-15-intel
+            build_cmd: bun x electron-builder --mac dmg --x64 --config electron-builder.yml --publish never
           - platform: linux
+            arch: x64
             os: ubuntu-latest
             build_cmd: bun run build:linux
-            artifact_glob: desktop/release/*.AppImage
 
     steps:
       - name: Checkout Repository
@@ -85,6 +95,7 @@ jobs:
           path: dist
 
       - name: Set Version from Tag
+        id: ver
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -92,12 +103,18 @@ jobs:
           else
             VERSION=$(node -p "require('./package.json').version")
           fi
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          if [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "Error: Target release version ($VERSION) does not match package.json version ($PKG_VERSION)."
+            exit 1
+          fi
           node -e "
             const fs = require('fs');
             const pkg = JSON.parse(fs.readFileSync('desktop/package.json', 'utf8'));
             pkg.version = process.argv[1];
             fs.writeFileSync('desktop/package.json', JSON.stringify(pkg, null, 2) + '\n');
           " "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Install Desktop Packager Dependencies
         working-directory: desktop
@@ -106,6 +123,15 @@ jobs:
       - name: Build Desktop Installer (${{ matrix.platform }})
         working-directory: desktop
         shell: bash
+        env:
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
+          # Optional code signing secrets (configured in GitHub Settings -> Secrets)
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [ -z "${CSC_LINK//[[:space:]]/}" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD
@@ -114,46 +140,89 @@ jobs:
           else
             export MAC_IDENTITY_FLAG=""
           fi
-          
-          if [ "${{ matrix.platform }}" == "macos" ]; then
+
+          if [[ "${{ matrix.platform }}" == macos-* ]]; then
             node prepare-web.mjs
-            bun x electron-builder --mac dmg --arm64 --x64 --config electron-builder.yml --publish never $MAC_IDENTITY_FLAG
+            ${{ matrix.build_cmd }} $MAC_IDENTITY_FLAG
           else
             ${{ matrix.build_cmd }}
           fi
-          
+
           echo "=== Generated Build Artifacts in desktop/release ==="
           ls -lh release/
-          
-          if [ "${{ matrix.platform }}" == "macos" ]; then
-            ARM64_COUNT=$(find release -maxdepth 1 -type f \( -iname "*arm64*.dmg" -o -iname "*aarch64*.dmg" \) | wc -l)
-            X64_COUNT=$(find release -maxdepth 1 -type f \( -iname "*x64*.dmg" -o -iname "*intel*.dmg" -o -iname "*x86_64*.dmg" \) | wc -l)
-            DMG_COUNT=$(find release -maxdepth 1 -type f -iname "*.dmg" | wc -l)
-            if [ "$ARM64_COUNT" -eq 0 ] || [ "$X64_COUNT" -eq 0 ]; then
-              echo "Error: macOS build must produce both ARM64 and x64 .dmg files (found ARM64=$ARM64_COUNT, x64=$X64_COUNT, total=$DMG_COUNT)."
-              exit 1
-            fi
-            echo "Verified $DMG_COUNT macOS DMG files (ARM64=$ARM64_COUNT, x64=$X64_COUNT):"
-            ls -lh release/*.dmg
+
+          case "${{ matrix.platform }}" in
+            windows)
+              EXPECTED_FILE="Designocreate-Setup-${BUILD_VERSION}.exe"
+              APP_ASAR=$(find release -maxdepth 4 -type f -path "*/resources/app.asar" | head -n 1 || true)
+              if [ -z "$APP_ASAR" ]; then
+                echo "Error: Packaged Windows resources/app.asar not found."
+                exit 1
+              fi
+              echo "Verified packaged Windows app bundle: $APP_ASAR"
+              if [ -f "release/${EXPECTED_FILE}.blockmap" ]; then
+                echo "Found Windows blockmap: release/${EXPECTED_FILE}.blockmap"
+              else
+                echo "Note: Optional Windows blockmap was not generated by electron-builder."
+              fi
+              ;;
+            macos-arm64)
+              EXPECTED_FILE="Designocreate-${BUILD_VERSION}-arm64.dmg"
+              APP_ASAR=$(find release -maxdepth 5 -type f -path "*/Designocreate.app/Contents/Resources/app.asar" | head -n 1 || true)
+              if [ -z "$APP_ASAR" ]; then
+                echo "Error: Packaged macOS ARM64 Designocreate.app/Contents/Resources/app.asar not found."
+                exit 1
+              fi
+              echo "Verified packaged macOS ARM64 app bundle: $APP_ASAR"
+              ;;
+            macos-x64)
+              EXPECTED_FILE="Designocreate-${BUILD_VERSION}-x64.dmg"
+              APP_ASAR=$(find release -maxdepth 5 -type f -path "*/Designocreate.app/Contents/Resources/app.asar" | head -n 1 || true)
+              if [ -z "$APP_ASAR" ]; then
+                echo "Error: Packaged macOS x64 Designocreate.app/Contents/Resources/app.asar not found."
+                exit 1
+              fi
+              echo "Verified packaged macOS x64 app bundle: $APP_ASAR"
+              ;;
+            linux)
+              EXPECTED_FILE="Designocreate-${BUILD_VERSION}.AppImage"
+              ;;
+          esac
+
+          if [ ! -s "release/${EXPECTED_FILE}" ]; then
+            echo "Error: Expected installer missing or empty: release/${EXPECTED_FILE}"
+            exit 1
           fi
-        env:
-          # Optional code signing secrets (configured in GitHub Settings -> Secrets)
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          if [[ "${{ matrix.platform }}" == macos-* ]]; then
+            echo "Verifying DMG integrity with hdiutil..."
+            hdiutil verify "release/${EXPECTED_FILE}"
+          fi
+          echo "Verified expected installer: release/${EXPECTED_FILE}"
 
       - name: Stage Desktop Installer Artifacts
         shell: bash
+        env:
+          BUILD_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           mkdir -p dist-artifact
           shopt -s nullglob
-          cp desktop/release/*.exe dist-artifact/ 2>/dev/null || true
-          cp desktop/release/*.exe.blockmap dist-artifact/ 2>/dev/null || true
-          cp desktop/release/*.dmg dist-artifact/ 2>/dev/null || true
-          cp desktop/release/*.AppImage dist-artifact/ 2>/dev/null || true
+          case "${{ matrix.platform }}" in
+            windows)
+              cp "desktop/release/Designocreate-Setup-${BUILD_VERSION}.exe" dist-artifact/
+              if [ -f "desktop/release/Designocreate-Setup-${BUILD_VERSION}.exe.blockmap" ]; then
+                cp "desktop/release/Designocreate-Setup-${BUILD_VERSION}.exe.blockmap" dist-artifact/
+              fi
+              ;;
+            macos-arm64)
+              cp "desktop/release/Designocreate-${BUILD_VERSION}-arm64.dmg" dist-artifact/
+              ;;
+            macos-x64)
+              cp "desktop/release/Designocreate-${BUILD_VERSION}-x64.dmg" dist-artifact/
+              ;;
+            linux)
+              cp "desktop/release/Designocreate-${BUILD_VERSION}.AppImage" dist-artifact/
+              ;;
+          esac
           echo "Staged installer artifacts for ${{ matrix.platform }}:"
           ls -lh dist-artifact/
           ANDROID_COUNT=$(find dist-artifact -maxdepth 1 -type f \( -iname "*.apk" -o -iname "*.aab" \) | wc -l)
@@ -186,6 +255,7 @@ jobs:
     needs: [verify, build-desktop]
     if: needs.verify.result == 'success' && needs.build-desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -221,6 +291,18 @@ jobs:
             exit 1
           fi
 
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            EXPECTED_VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            EXPECTED_VERSION=$(node -p "require('./package.json').version")
+          fi
+          REQUIRED_FILES=(
+            "Designocreate-Setup-${EXPECTED_VERSION}.exe"
+            "Designocreate-${EXPECTED_VERSION}-arm64.dmg"
+            "Designocreate-${EXPECTED_VERSION}-x64.dmg"
+            "Designocreate-${EXPECTED_VERSION}.AppImage"
+          )
+
           WIN_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.exe" | wc -l)
           WIN_BLOCKMAP_COUNT=$(find dist-release -maxdepth 1 -type f -iname "*.exe.blockmap" | wc -l)
           MAC_ARM64_COUNT=$(find dist-release -maxdepth 1 -type f \( -iname "*arm64*.dmg" -o -iname "*aarch64*.dmg" \) | wc -l)
@@ -230,10 +312,12 @@ jobs:
           echo "Artifact counts -> Windows .exe: $WIN_COUNT (.blockmap: $WIN_BLOCKMAP_COUNT) | macOS ARM64 .dmg: $MAC_ARM64_COUNT | macOS x64 .dmg: $MAC_X64_COUNT | Linux .AppImage: $LINUX_COUNT"
 
           MISSING=0
-          if [ "$WIN_COUNT" -eq 0 ]; then echo "Error: Missing Windows .exe installer."; MISSING=1; fi
-          if [ "$MAC_ARM64_COUNT" -eq 0 ]; then echo "Error: Missing macOS ARM64 .dmg installer."; MISSING=1; fi
-          if [ "$MAC_X64_COUNT" -eq 0 ]; then echo "Error: Missing macOS x64 .dmg installer."; MISSING=1; fi
-          if [ "$LINUX_COUNT" -eq 0 ]; then echo "Error: Missing Linux .AppImage installer."; MISSING=1; fi
+          for req in "${REQUIRED_FILES[@]}"; do
+            if [ ! -s "dist-release/$req" ]; then
+              echo "Error: Missing or empty required installer: dist-release/$req"
+              MISSING=1
+            fi
+          done
           if [ "$MISSING" -ne 0 ]; then
             echo "Aborting draft release creation because required platform assets are missing."
             exit 1
@@ -286,11 +370,26 @@ jobs:
             const [version, tagName, repo, channel, macSignedStr] = process.argv.slice(1);
             const macSigned = macSignedStr === 'true';
             const files = fs.readdirSync('.').filter(f => /\.(exe|exe\.blockmap|dmg|AppImage)$/i.test(f)).sort();
+            const classify = (fileName) => {
+              const lower = fileName.toLowerCase();
+              if (lower.endsWith('.exe.blockmap')) return { platform: 'windows', arch: 'x64', kind: 'blockmap' };
+              if (lower.endsWith('.exe')) return { platform: 'windows', arch: 'x64', kind: 'installer' };
+              if (lower.endsWith('.appimage')) return { platform: 'linux', arch: 'x64', kind: 'installer' };
+              if (lower.endsWith('.dmg')) {
+                if (lower.includes('arm64') || lower.includes('aarch64')) return { platform: 'macos', arch: 'arm64', kind: 'installer' };
+                if (lower.includes('x64') || lower.includes('intel') || lower.includes('x86_64')) return { platform: 'macos', arch: 'x64', kind: 'installer' };
+              }
+              return { platform: 'unknown', arch: 'unknown', kind: 'other' };
+            };
             const makeEntry = (fileName) => {
               const buf = fs.readFileSync(fileName);
               const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+              const info = classify(fileName);
               return {
                 fileName,
+                platform: info.platform,
+                arch: info.arch,
+                kind: info.kind,
                 size: buf.length,
                 sha256,
                 downloadUrl: 'https://github.com/' + repo + '/releases/download/' + tagName + '/' + encodeURIComponent(fileName),
@@ -299,13 +398,11 @@ jobs:
             const platformAssets = {};
             const assetList = files.map(makeEntry);
             for (const entry of assetList) {
-              const lower = entry.fileName.toLowerCase();
-              if (lower.endsWith('.exe')) platformAssets.windows = entry;
-              else if (lower.endsWith('.appimage')) platformAssets.linux = entry;
-              else if (lower.endsWith('.dmg')) {
-                if (lower.includes('arm64') || lower.includes('aarch64')) platformAssets.macosArm64 = entry;
-                else if (lower.includes('x64') || lower.includes('intel') || lower.includes('x86_64')) platformAssets.macosX64 = entry;
-              }
+              if (entry.kind !== 'installer') continue;
+              if (entry.platform === 'windows') platformAssets.windows = entry;
+              else if (entry.platform === 'linux') platformAssets.linux = entry;
+              else if (entry.platform === 'macos' && entry.arch === 'arm64') platformAssets.macosArm64 = entry;
+              else if (entry.platform === 'macos' && entry.arch === 'x64') platformAssets.macosX64 = entry;
             }
             const meta = {
               version,
@@ -327,12 +424,19 @@ jobs:
               throw new Error('update.json version/tagName mismatch.');
             }
             const expectedPrefix = 'https://github.com/' + repo + '/releases/download/' + tagName + '/';
-            const requiredPlatforms = ['windows', 'macosArm64', 'macosX64', 'linux'];
-            for (const key of requiredPlatforms) {
+            const requiredPlatforms = {
+              windows: { platform: 'windows', arch: 'x64', fileName: 'Designocreate-Setup-' + version + '.exe' },
+              macosArm64: { platform: 'macos', arch: 'arm64', fileName: 'Designocreate-' + version + '-arm64.dmg' },
+              macosX64: { platform: 'macos', arch: 'x64', fileName: 'Designocreate-' + version + '-x64.dmg' },
+              linux: { platform: 'linux', arch: 'x64', fileName: 'Designocreate-' + version + '.AppImage' },
+            };
+            for (const [key, spec] of Object.entries(requiredPlatforms)) {
               const entry = parsed.platforms && parsed.platforms[key];
               if (
                 !entry ||
-                !entry.fileName ||
+                entry.fileName !== spec.fileName ||
+                entry.platform !== spec.platform ||
+                entry.arch !== spec.arch ||
                 !(entry.size > 0) ||
                 !/^[a-f0-9]{64}$/.test(entry.sha256) ||
                 entry.downloadUrl !== expectedPrefix + encodeURIComponent(entry.fileName)
@@ -350,7 +454,7 @@ jobs:
                 throw new Error('SHA256SUMS.txt missing matching entry for ' + asset.fileName);
               }
             }
-            console.log('Validated update.json and SHA256SUMS.txt for ' + files.length + ' files across all ' + requiredPlatforms.length + ' required platform targets.');
+            console.log('Validated update.json and SHA256SUMS.txt for ' + files.length + ' files across all ' + Object.keys(requiredPlatforms).length + ' required platform targets.');
           " "$VERSION" "$TAG" "${{ github.repository }}" "$CHANNEL" "$MAC_SIGNED"
 
           {
